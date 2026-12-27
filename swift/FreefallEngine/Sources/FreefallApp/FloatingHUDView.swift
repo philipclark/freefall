@@ -1,41 +1,76 @@
 import SwiftUI
 import AppKit
 
+/// Self-contained CoreAnimation pulsing halo mounted ONLY while Freefall is actively running a goal.
+/// Runs entirely on the GPU via `CABasicAnimation` with zero SwiftUI state/layout invalidations.
+private struct RunningPulseRing: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 28, height: 28))
+        view.wantsLayer = true
+        let layer = CALayer()
+        layer.frame = CGRect(x: 0, y: 0, width: 28, height: 28)
+        layer.cornerRadius = 14
+        layer.backgroundColor = NSColor.systemCyan.withAlphaComponent(0.30).cgColor
+
+        let scale = CABasicAnimation(keyPath: "transform.scale")
+        scale.fromValue = 0.96
+        scale.toValue = 1.16
+        scale.duration = 1.1
+        scale.autoreverses = true
+        scale.repeatCount = .infinity
+        scale.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(scale, forKey: "pulseScale")
+
+        view.layer?.addSublayer(layer)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+private struct HUDHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
 struct FloatingHUDView: View {
     @ObservedObject var vm: FreefallViewModel
+    var onContentHeightChanged: (CGFloat) -> Void = { _ in }
 
-    private let hudWidth: CGFloat = 512
+    static let hudWidth: CGFloat = 540
+    static let horizontalPadding: CGFloat = 24
+    static let panelWidth: CGFloat = hudWidth + (horizontalPadding * 2)
 
     var body: some View {
         VStack(spacing: 8) {
             // 1. Optional Safety Confirmation Card (only when a destructive action awaits approval)
             if let conf = vm.pendingConfirmation {
                 confirmationCard(conf)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // 2. Optional InputGuard Paused Banner (only when human interrupted)
             if vm.isInterrupted && vm.pendingConfirmation == nil {
                 interruptedCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // 3. Optional Missing Permissions Banner (only shown if Screen Recording or Accessibility is missing)
             if vm.missingPermissions {
                 missingPermissionsCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // 4. Optional Diagnostics Panel (hidden by default; opened via `Diagnostics ▸`)
             if vm.showDiagnostics {
                 diagnosticsCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // 5. Optional Plain-English Activity Drawer (opened via `Steps ▴`)
             if vm.showStepsDrawer && !vm.showDiagnostics {
                 activityDrawer
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // 6. Main Floating HUD Pill (Working vs Idle Prompt)
@@ -45,16 +80,20 @@ struct FloatingHUDView: View {
                 idlePill
             }
         }
-        .frame(width: hudWidth)
-        .padding(12)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.showStepsDrawer)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.showDiagnostics)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.isRunning)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.isInterrupted)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.pendingConfirmation)
-        .onAppear {
-            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                vm.pulseExpanded = true
+        .frame(width: Self.hudWidth)
+        .padding(.horizontal, Self.horizontalPadding)
+        .padding(.top, 18)
+        .padding(.bottom, 26)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .preference(key: HUDHeightPreferenceKey.self, value: proxy.size.height)
+            }
+        )
+        .onPreferenceChange(HUDHeightPreferenceKey.self) { height in
+            if height > 0 {
+                onContentHeightChanged(height)
             }
         }
     }
@@ -65,10 +104,7 @@ struct FloatingHUDView: View {
     private var brandOrb: some View {
         ZStack {
             if vm.isRunning {
-                Circle()
-                    .fill(Color.cyan.opacity(0.28))
-                    .frame(width: 28, height: 28)
-                    .scaleEffect(vm.pulseExpanded ? 1.16 : 0.96)
+                RunningPulseRing()
             }
             if let icon = PathResolver.appIconImage() {
                 Image(nsImage: icon)
@@ -151,7 +187,7 @@ struct FloatingHUDView: View {
             .padding(.vertical, 8)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
-            .shadow(color: .black.opacity(0.35), radius: 18, x: 0, y: 10)
+            .shadow(color: .black.opacity(0.32), radius: 14, x: 0, y: 6)
 
             // Subtle completion toast (auto-clears when next goal starts)
             if let outcome = vm.lastOutcomeMessage, !vm.showStepsDrawer, !vm.showDiagnostics {
@@ -231,7 +267,7 @@ struct FloatingHUDView: View {
         .padding(.vertical, 8)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.32), lineWidth: 1))
-        .shadow(color: .black.opacity(0.38), radius: 20, x: 0, y: 10)
+        .shadow(color: .black.opacity(0.34), radius: 14, x: 0, y: 6)
     }
 
     // MARK: - Activity Drawer (Plain English)
@@ -287,12 +323,22 @@ struct FloatingHUDView: View {
                         .foregroundStyle(Color.cyan)
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    Text("Quit")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Quit Freefall (⌘Q)")
             }
         }
         .padding(13)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 8)
+        .shadow(color: .black.opacity(0.30), radius: 14, x: 0, y: 6)
     }
 
     // MARK: - Safety Approval & Paused Cards
@@ -353,28 +399,40 @@ struct FloatingHUDView: View {
     }
 
     private var missingPermissionsCard: some View {
-        HStack(spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "lock.shield.fill")
                 .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text("macOS Permissions Needed")
                     .font(.system(size: 12, weight: .semibold))
                 Text(
+                    "Missing: " +
                     [
                         vm.accessibilityGranted ? nil : "Accessibility",
                         vm.screenRecordingGranted ? nil : "Screen Recording"
-                    ].compactMap { $0 }.joined(separator: " & ") + " not granted yet."
+                    ].compactMap { $0 }.joined(separator: " & ") +
+                    ". If already ON after a rebuild, remove (−) and re-add Freefall, then relaunch."
                 )
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            Button("Grant Access") {
-                vm.promptPermissions()
+            Spacer(minLength: 6)
+            HStack(spacing: 6) {
+                Button("Relaunch") {
+                    vm.relaunchApp()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Grant Access") {
+                    vm.promptPermissions()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .controlSize(.small)
+            .fixedSize()
         }
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -458,7 +516,7 @@ struct FloatingHUDView: View {
         .padding(13)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.32), radius: 18, x: 0, y: 8)
+        .shadow(color: .black.opacity(0.30), radius: 14, x: 0, y: 6)
     }
 
     private func statusDotPill(_ label: String, ok: Bool) -> some View {

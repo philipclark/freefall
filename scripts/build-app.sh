@@ -72,7 +72,16 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc sign so macOS Gatekeeper / TCC recognizes the bundle cleanly on local builds
-codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
+# Prefer a stable local signing identity (FREEFALL_CODESIGN_IDENTITY or installed Apple Development /
+# "Freefall Local Dev" cert) so macOS TCC permissions survive rebuilds; fall back to ad-hoc signing.
+SIGN_ID="${FREEFALL_CODESIGN_IDENTITY:-}"
+if [[ -z "${SIGN_ID}" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Freefall Local Dev|Apple Development/ {print $2; exit}' || true)"
+fi
+if [[ -n "${SIGN_ID}" ]]; then
+  codesign --force --deep --sign "${SIGN_ID}" "${APP_DIR}" >/dev/null 2>&1 || true
+else
+  codesign --force --deep --sign - "${APP_DIR}" >/dev/null 2>&1 || true
+fi
 
-echo "Built ${APP_DIR}"
+echo "Built ${APP_DIR} (signed with: ${SIGN_ID:-ad-hoc})"

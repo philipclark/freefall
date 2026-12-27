@@ -301,6 +301,16 @@ export function defaultSocketPath(): string {
   return process.env.FREEFALL_SOCKET || path.join(os.homedir(), ".freefall", "engine.sock");
 }
 
+export function resolveAppBundlePath(): string | null {
+  const repoRoot = path.resolve(__dirname, "..");
+  const appDir = path.join(repoRoot, "Freefall.app");
+  const exePath = path.join(appDir, "Contents", "MacOS", "Freefall");
+  if (fs.existsSync(exePath)) {
+    return appDir;
+  }
+  return null;
+}
+
 export function resolveEngineBinary(override?: string): string {
   if (override && fs.existsSync(override)) return override;
   if (process.env.FREEFALL_ENGINE_BIN && fs.existsSync(process.env.FREEFALL_ENGINE_BIN)) {
@@ -1473,7 +1483,47 @@ export class EngineClient {
     return await this.waitForDaemon(deadline);
   }
 
+  private shouldLaunchViaAppBundle(): string | null {
+    if (process.platform !== "darwin") return null;
+    if (this.engineBinaryPath || process.env.FREEFALL_ENGINE_BIN || process.env.FREEFALL_PREFER_RAW_ENGINE) {
+      return null;
+    }
+    if (path.resolve(this.socketPath) !== path.resolve(defaultSocketPath())) {
+      return null;
+    }
+    return resolveAppBundlePath();
+  }
+
   private spawnDaemonProcess(): Promise<void> {
+    const appBundle = this.shouldLaunchViaAppBundle();
+    if (appBundle) {
+      // Launch Freefall.app via LaunchServices (`open -g`) so macOS TCC attributes Screen Recording
+      // and Accessibility to `dev.freefall.app` instead of inheriting the calling terminal's permissions.
+      return new Promise((resolve, reject) => {
+        const child = spawn("/usr/bin/open", ["-g", appBundle, "--args", "--background"], {
+          detached: true,
+          stdio: "ignore"
+        });
+        let settled = false;
+        child.once("error", () => {
+          if (!settled) {
+            settled = true;
+            this.spawnRawEngineBinary().then(resolve, reject);
+          }
+        });
+        child.once("spawn", () => {
+          if (!settled) {
+            settled = true;
+            child.unref();
+            resolve();
+          }
+        });
+      });
+    }
+    return this.spawnRawEngineBinary();
+  }
+
+  private spawnRawEngineBinary(): Promise<void> {
     const bin = resolveEngineBinary(this.engineBinaryPath);
     return new Promise((resolve, reject) => {
       const child = spawn(bin, ["--socket", this.socketPath], {

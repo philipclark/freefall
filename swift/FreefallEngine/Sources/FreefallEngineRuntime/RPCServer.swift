@@ -895,6 +895,13 @@ final class RPCServer {
     private var nextSessionNum: UInt64 = 0
     private var listenFD: Int32 = -1
     private var daemonLockFD: Int32 = -1
+    private var boundSocketPath: String? = nil
+    private var listenStopped = false
+    var onShutdown: (() -> Void)? = nil
+
+    private var isListenStopped: Bool {
+        connLock.withLock { listenStopped }
+    }
 
     private let controlQueue = DispatchQueue(label: "freefall.rpc.control", qos: .userInteractive, attributes: .concurrent)
     private let workQueue = DispatchQueue(label: "freefall.rpc.work", qos: .userInteractive, attributes: .concurrent)
@@ -1424,16 +1431,19 @@ final class RPCServer {
         connLock.withLock {
             listenFD = fd
             daemonLockFD = lockFD
+            boundSocketPath = path
+            listenStopped = false
         }
 
         // Dedicated accept thread + dedicated per-connection reader threads (max 32) so emergency controls
         // from brand-new connections NEVER wait behind GCD thread-pool pressure (#3)!
         let acceptThread = Thread {
-            while !self.inputEngine.inputGuard.isShuttingDown {
+            while !self.inputEngine.inputGuard.isShuttingDown && !self.isListenStopped {
                 let clientFD = accept(fd, nil, nil)
                 if clientFD < 0 {
-                    if self.inputEngine.inputGuard.isShuttingDown { break }
+                    if self.inputEngine.inputGuard.isShuttingDown || self.isListenStopped { break }
                     if errno == EINTR { continue }
+                    if errno == EBADF || errno == EINVAL { break }
                     usleep(50_000)
                     continue
                 }
@@ -1466,6 +1476,29 @@ final class RPCServer {
         acceptThread.name = "freefall.rpc.accept"
         acceptThread.qualityOfService = .userInteractive
         acceptThread.start()
+    }
+
+    func stopUnixSocket() {
+        let (fdToClose, lockToClose, pathToUnlink): (Int32, Int32, String?) = connLock.withLock {
+            listenStopped = true
+            let f = listenFD
+            let l = daemonLockFD
+            let p = boundSocketPath
+            listenFD = -1
+            daemonLockFD = -1
+            boundSocketPath = nil
+            return (f, l, p)
+        }
+        if fdToClose >= 0 {
+            Darwin.shutdown(fdToClose, SHUT_RDWR)
+            close(fdToClose)
+        }
+        if let p = pathToUnlink {
+            unlink(p)
+        }
+        if lockToClose >= 0 {
+            close(lockToClose)
+        }
     }
 
     private func probeSocketState(path: String) -> SocketProbeResult {
@@ -2658,19 +2691,16 @@ final class RPCServer {
         switch method {
         case "shutdown":
             try token.checkAuthorized()
-            let fdToClose = connLock.withLock { () -> Int32 in
-                let f = listenFD
-                listenFD = -1
-                return f
-            }
-            if fdToClose >= 0 {
-                Darwin.shutdown(fdToClose, SHUT_RDWR)
-                close(fdToClose)
-            }
+            stopUnixSocket()
             inputEngine.quiesceAndReleaseAllForShutdown()
+            let shutdownCallback = self.onShutdown
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 self.inputEngine.releaseAll()
-                exit(0)
+                if let shutdownCallback {
+                    shutdownCallback()
+                } else {
+                    exit(0)
+                }
             }
             return ["ok": true]
 

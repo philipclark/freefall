@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import FreefallEngineRuntime
 
 struct HUDTimelineStep: Identifiable, Equatable {
     let id = UUID()
@@ -12,6 +13,18 @@ struct HUDTimelineStep: Identifiable, Equatable {
 struct PendingConfirmInfo: Equatable {
     let id: String
     let message: String
+}
+
+struct HUDLayoutSignature: Equatable {
+    let isRunning: Bool
+    let showStepsDrawer: Bool
+    let showDiagnostics: Bool
+    let missingPermissions: Bool
+    let missingScreenRecording: Bool
+    let isInterrupted: Bool
+    let hasPendingConfirmation: Bool
+    let hasOutcomeToast: Bool
+    let visibleStepCount: Int
 }
 
 enum BackendChoice: String, CaseIterable, Identifiable {
@@ -30,6 +43,15 @@ enum BackendChoice: String, CaseIterable, Identifiable {
 }
 
 enum PathResolver {
+    private static let cachedAppIcon: NSImage? = {
+        if let resURL = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
+           let img = NSImage(contentsOf: resURL) {
+            return img
+        }
+        let fallback = URL(fileURLWithPath: repoRoot()).appendingPathComponent("assets/AppIcon.png")
+        return NSImage(contentsOf: fallback)
+    }()
+
     static func repoRoot() -> String {
         if let env = ProcessInfo.processInfo.environment["FREEFALL_REPO_ROOT"], !env.isEmpty {
             return env
@@ -56,20 +78,6 @@ enum PathResolver {
             .appendingPathComponent(".freefall/engine.sock").path
     }
 
-    static func engineBinary() -> String {
-        if let env = ProcessInfo.processInfo.environment["FREEFALL_ENGINE_BIN"], !env.isEmpty {
-            return env
-        }
-        let root = repoRoot()
-        let release = URL(fileURLWithPath: root)
-            .appendingPathComponent("swift/FreefallEngine/.build/release/freefall-engine").path
-        if FileManager.default.isExecutableFile(atPath: release) {
-            return release
-        }
-        return URL(fileURLWithPath: root)
-            .appendingPathComponent("swift/FreefallEngine/.build/debug/freefall-engine").path
-    }
-
     static func cliScript() -> String {
         URL(fileURLWithPath: repoRoot()).appendingPathComponent("dist/cli.js").path
     }
@@ -88,12 +96,7 @@ enum PathResolver {
     }
 
     static func appIconImage() -> NSImage? {
-        if let resURL = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
-           let img = NSImage(contentsOf: resURL) {
-            return img
-        }
-        let fallback = URL(fileURLWithPath: repoRoot()).appendingPathComponent("assets/AppIcon.png")
-        return NSImage(contentsOf: fallback)
+        cachedAppIcon
     }
 }
 
@@ -261,16 +264,30 @@ final class FreefallViewModel: ObservableObject {
     @Published var backendChoice: BackendChoice = .auto
     @Published var verifyFinish = true
     @Published var testHighlightActive = false
-    @Published var pulseExpanded = false
 
     var onStatusChanged: (() -> Void)?
 
+    private var embeddedEngine: FreefallEngineHost?
     private var pollTimer: Timer?
     private var runnerProcess: Process?
     private var stdoutLineBuffer = ""
 
     var missingPermissions: Bool {
         daemonRunning && (!accessibilityGranted || !screenRecordingGranted)
+    }
+
+    var layoutSignature: HUDLayoutSignature {
+        HUDLayoutSignature(
+            isRunning: isRunning,
+            showStepsDrawer: showStepsDrawer,
+            showDiagnostics: showDiagnostics,
+            missingPermissions: missingPermissions,
+            missingScreenRecording: !screenRecordingGranted,
+            isInterrupted: isInterrupted,
+            hasPendingConfirmation: pendingConfirmation != nil,
+            hasOutcomeToast: !isRunning && lastOutcomeMessage != nil && !showStepsDrawer && !showDiagnostics,
+            visibleStepCount: showStepsDrawer && !showDiagnostics ? min(steps.count, 6) : 0
+        )
     }
 
     var menuBarStatusText: String {
@@ -298,71 +315,123 @@ final class FreefallViewModel: ObservableObject {
         pollTimer = nil
     }
 
+    func stopEmbeddedEngineForQuit() {
+        embeddedEngine?.quiesceAndReleaseAllForShutdown()
+        embeddedEngine = nil
+    }
+
     func ensureDaemonAndRefresh() async {
-        await refreshHealth()
-        if !daemonRunning {
-            await startDaemon()
-        }
+        // Always host the native engine in-process inside Freefall.app so macOS TCC permissions
+        // granted to Freefall (`dev.freefall.app`) directly apply to ScreenCaptureKit & Accessibility
+        // instead of inheriting permissions from a stale external CLI/Terminal daemon.
+        await startDaemon()
     }
 
     func refreshHealth() async {
+        var changed = false
         do {
             let safety = try await EngineSocketRPC.call(method: "safety.status", timeoutSec: 1.0)
-            daemonRunning = true
-            isInterrupted = (safety["interrupted"] as? Bool) ?? false
-            interruptReason = (safety["interruptReason"] as? String) ?? ""
-            if let conf = safety["pendingConfirmation"] as? [String: Any],
-               let cid = conf["id"] as? String {
-                let prompt = (conf["prompt"] as? String) ?? "Approve pending desktop action?"
-                pendingConfirmation = PendingConfirmInfo(id: cid, message: prompt)
+            let newRunning = true
+            let newInterrupted = (safety["interrupted"] as? Bool) ?? false
+            let newReason = (safety["interruptionReason"] as? String) ?? ""
+            let newConfirm: PendingConfirmInfo?
+            if let cid = safety["pendingConfirmationId"] as? String, !cid.isEmpty {
+                newConfirm = PendingConfirmInfo(id: cid, message: "Approve pending desktop action? (\(cid))")
             } else {
-                pendingConfirmation = nil
+                newConfirm = nil
             }
+
+            var newAX = accessibilityGranted
+            var newScreen = screenRecordingGranted
             if let perms = try? await EngineSocketRPC.call(method: "permissions.status", params: ["prompt": false], timeoutSec: 1.0) {
-                accessibilityGranted = (perms["accessibility"] as? Bool) ?? accessibilityGranted
-                screenRecordingGranted = (perms["screenRecording"] as? Bool) ?? screenRecordingGranted
+                newAX = (perms["accessibility"] as? Bool) ?? newAX
+                newScreen = (perms["screenRecording"] as? Bool) ?? newScreen
             }
+
+            if daemonRunning != newRunning { daemonRunning = newRunning; changed = true }
+            if isInterrupted != newInterrupted { isInterrupted = newInterrupted; changed = true }
+            if interruptReason != newReason { interruptReason = newReason; changed = true }
+            if pendingConfirmation != newConfirm { pendingConfirmation = newConfirm; changed = true }
+            if accessibilityGranted != newAX { accessibilityGranted = newAX; changed = true }
+            if screenRecordingGranted != newScreen { screenRecordingGranted = newScreen; changed = true }
         } catch {
-            daemonRunning = false
-            isInterrupted = false
-            pendingConfirmation = nil
+            if daemonRunning { daemonRunning = false; changed = true }
+            if isInterrupted { isInterrupted = false; changed = true }
+            if !interruptReason.isEmpty { interruptReason = ""; changed = true }
+            if pendingConfirmation != nil { pendingConfirmation = nil; changed = true }
         }
-        onStatusChanged?()
+        if changed {
+            onStatusChanged?()
+        }
     }
 
     func startDaemon() async {
-        let bin = PathResolver.engineBinary()
-        guard FileManager.default.isExecutableFile(atPath: bin) else {
-            lastOutcomeSucceeded = false
-            lastOutcomeMessage = "Engine binary missing — run `npm run build` first."
+        if embeddedEngine?.isRunning == true {
+            await refreshHealth()
             return
         }
-        let sock = PathResolver.socketPath()
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: bin)
-        proc.arguments = ["--socket", sock]
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        try? proc.run()
 
-        for _ in 0..<15 {
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            if (try? await EngineSocketRPC.call(method: "ping", timeoutSec: 0.4)) != nil {
-                await refreshHealth()
-                return
+        let sock = PathResolver.socketPath()
+        let myPID = Int(ProcessInfo.processInfo.processIdentifier)
+
+        // If a standalone external `freefall-engine` daemon (e.g. spawned from Terminal) is already
+        // squatting on the socket, cleanly shut it down so Freefall.app can own the socket under
+        // its own `dev.freefall.app` TCC identity.
+        if let pong = try? await EngineSocketRPC.call(method: "ping", timeoutSec: 0.4),
+           let remotePID = pong["pid"] as? Int,
+           remotePID != myPID {
+            _ = try? await EngineSocketRPC.call(method: "shutdown", timeoutSec: 1.5)
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 75_000_000)
+                if (try? await EngineSocketRPC.call(method: "ping", timeoutSec: 0.2)) == nil {
+                    break
+                }
             }
         }
+
+        let host = FreefallEngineHost { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.embeddedEngine = nil
+                await self?.refreshHealth()
+            }
+        }
+
+        var started = false
+        for attempt in 0..<5 {
+            do {
+                try host.startUnixSocket(path: sock)
+                embeddedEngine = host
+                started = true
+                break
+            } catch {
+                if attempt < 4 {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                } else {
+                    lastOutcomeSucceeded = false
+                    lastOutcomeMessage = "Engine failed to bind socket: \(error.localizedDescription)"
+                }
+            }
+        }
+        if !started {
+            host.stop()
+        }
         await refreshHealth()
+        onStatusChanged?()
     }
 
     func stopDaemon() async {
         if isRunning {
             stopGoal()
         }
-        _ = try? await EngineSocketRPC.call(method: "shutdown", timeoutSec: 1.5)
-        try? await Task.sleep(nanoseconds: 200_000_000)
+        if let host = embeddedEngine {
+            host.stop()
+            embeddedEngine = nil
+        } else {
+            _ = try? await EngineSocketRPC.call(method: "shutdown", timeoutSec: 1.5)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
         await refreshHealth()
+        onStatusChanged?()
     }
 
     func promptPermissions() {
@@ -370,14 +439,49 @@ final class FreefallViewModel: ObservableObject {
             if !daemonRunning {
                 await startDaemon()
             }
-            _ = try? await EngineSocketRPC.call(method: "permissions.status", params: ["prompt": true], timeoutSec: 3.0)
+            let report = try? PermissionsChecker.status(prompt: true)
+            if let report {
+                if accessibilityGranted != report.accessibility { accessibilityGranted = report.accessibility }
+                if screenRecordingGranted != report.screenRecording { screenRecordingGranted = report.screenRecording }
+                if !report.screenRecording,
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                } else if !report.accessibility,
+                          let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
             await refreshHealth()
+            onStatusChanged?()
         }
+    }
+
+    func relaunchApp() {
+        stopEmbeddedEngineForQuit()
+        let bundlePath = Bundle.main.bundlePath
+        let target: String
+        if bundlePath.hasSuffix(".app") {
+            target = bundlePath
+        } else {
+            target = CommandLine.arguments[0]
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        if target.hasSuffix(".app") {
+            proc.arguments = ["-c", "sleep 0.35 && /usr/bin/open -n \"$1\"", "_", target]
+        } else {
+            proc.arguments = ["-c", "sleep 0.35 && \"$1\" &", "_", target]
+        }
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
+        NSApp.terminate(nil)
     }
 
     func clearInterrupt() {
         Task {
-            _ = try? await EngineSocketRPC.call(method: "safety.status", params: ["clearInterrupt": true], timeoutSec: 1.5)
+            _ = try? await EngineSocketRPC.call(method: "safety.clear_interrupt", timeoutSec: 1.5)
             await refreshHealth()
         }
     }
@@ -398,7 +502,7 @@ final class FreefallViewModel: ObservableObject {
         Task {
             _ = try? await EngineSocketRPC.call(
                 method: "confirm.respond",
-                params: ["id": conf.id, "approved": allow],
+                params: ["id": conf.id, "approve": allow],
                 timeoutSec: 2.0
             )
             await refreshHealth()
@@ -436,6 +540,7 @@ final class FreefallViewModel: ObservableObject {
         guard FileManager.default.fileExists(atPath: cli) else {
             lastOutcomeSucceeded = false
             lastOutcomeMessage = "CLI not built — run `npm run build` first."
+            onStatusChanged?()
             return
         }
 

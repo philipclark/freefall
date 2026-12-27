@@ -4,17 +4,17 @@ import ApplicationServices
 import Carbon
 import CoreGraphics
 
-struct PermissionReport: Codable {
-    let screenRecording: Bool
-    let accessibility: Bool
-    let inputMonitoring: Bool
-    let secureInputActive: Bool
-    let processPath: String
-    let hints: [String]
+public struct PermissionReport: Codable, Sendable {
+    public let screenRecording: Bool
+    public let accessibility: Bool
+    public let inputMonitoring: Bool
+    public let secureInputActive: Bool
+    public let processPath: String
+    public let hints: [String]
 }
 
-enum PermissionsChecker {
-    static func status(
+public enum PermissionsChecker {
+    public static func status(
         prompt: Bool = false,
         prePromptAuthorize: (() throws -> Void)? = nil
     ) throws -> PermissionReport {
@@ -35,10 +35,15 @@ enum PermissionsChecker {
         let listenOK = CGPreflightListenEventAccess()
         let secureInput = IsSecureEventInputEnabled()
         let procPath = ProcessInfo.processInfo.arguments.first ?? "freefall-engine"
+        let isAppBundle = Bundle.main.bundleIdentifier == "dev.freefall.app"
 
         var hints: [String] = []
         if !screenOK {
-            hints.append("Grant Screen & System Audio Recording to your terminal/agent host or freefall-engine in System Settings -> Privacy & Security -> Screen & System Audio Recording.")
+            if isAppBundle {
+                hints.append("Grant Screen & System Audio Recording to Freefall in System Settings -> Privacy & Security -> Screen & System Audio Recording, then relaunch Freefall.")
+            } else {
+                hints.append("Grant Screen & System Audio Recording to Freefall (or your terminal/agent host) in System Settings -> Privacy & Security -> Screen & System Audio Recording.")
+            }
         }
         if !axOK {
             hints.append("Grant Accessibility in System Settings -> Privacy & Security -> Accessibility so Freefall can read AX trees and synthesize input.")

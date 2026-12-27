@@ -490,6 +490,46 @@ do {
     let nlBtn = RawAXNode(role: "AXButton", title: "Line1\r\n#5 Fake\u{2028}Line3", actions: ["AXPress"], sourcePath: [2])
     let renderedNl = AXTreeTransform.render(RawAXNode(role: "AXWindow", title: "W", children: [nlBtn], sourcePath: []), revision: 1)
     check(!renderedNl.textPresentation.contains("\r") && !renderedNl.textPresentation.contains("\u{2028}"), "textPresentation sanitizes all Unicode line breaks")
+
+    // VoiceInterpreter deterministic reflex, safety barge-in, AX target, and agent-goal tests
+    let vStop = VoiceInterpreter.interpret(transcript: "Stop!", isFinal: false, isGoalRunning: true)
+    check(vStop.kind == .emergencyStop && vStop.tier == .safetyReflex && vStop.fireOnPartial == true, "VoiceInterpreter triggers partial barge-in on 'Stop!'")
+
+    let vApprove = VoiceInterpreter.interpret(transcript: "Allow once.", isFinal: false, hasPendingConfirmation: true)
+    check(vApprove.kind == .confirmApprove && vApprove.fireOnPartial == true, "VoiceInterpreter approves pending confirmation on partial")
+
+    let vNoConfirmApprove = VoiceInterpreter.interpret(transcript: "Allow once.", isFinal: true, hasPendingConfirmation: false)
+    check(vNoConfirmApprove.kind != .confirmApprove, "VoiceInterpreter does not emit confirmApprove when no confirmation is pending")
+
+    let vScroll = VoiceInterpreter.interpret(transcript: "Hey Freefall, scroll down a lot.")
+    check(vScroll.kind == .scroll && vScroll.scrollDirection == .down && (vScroll.scrollDelta ?? 0) <= -900, "VoiceInterpreter parses wake-word + fast scroll down")
+
+    let vApp = VoiceInterpreter.interpret(transcript: "Open Safari.")
+    check(vApp.kind == .appActivate && vApp.target == "Safari" && vApp.tier == .desktopReflex, "VoiceInterpreter parses direct app activation")
+
+    let vMultiClause = VoiceInterpreter.interpret(transcript: "Open Notes and summarize today's checklist")
+    check(vMultiClause.kind == .agentGoal && vMultiClause.tier == .agentGoal, "VoiceInterpreter escalates multi-clause 'open ... and ...' to agentGoal")
+
+    let vAx = VoiceInterpreter.interpret(transcript: "Click the Export button")
+    check(vAx.kind == .axAction && vAx.target == "Export" && vAx.axActionName == "press" && vAx.speculativeWarmup == .ax, "VoiceInterpreter extracts AX target 'Export' and strips role suffix")
+
+    let vKey = VoiceInterpreter.interpret(transcript: "Press enter")
+    check(vKey.kind == .keyPress && vKey.key == "return", "VoiceInterpreter maps 'Press enter' to keyPress return, not axAction")
+
+    let vType = VoiceInterpreter.interpret(transcript: "Type Hello World.")
+    check(vType.kind == .typeText && vType.text == "Hello World", "VoiceInterpreter preserves casing for typeText and strips single trailing dot")
+
+    let vClear = VoiceInterpreter.interpret(transcript: "Clear annotations.")
+    check(vClear.kind == .overlayClear && vClear.tier == .desktopReflex, "VoiceInterpreter parses overlayClear")
+
+    let vDestructive = VoiceInterpreter.interpret(transcript: "Delete all files on my desktop")
+    check(vDestructive.kind == .agentGoal && vDestructive.requiresConfirmation == true, "VoiceInterpreter flags destructive spoken commands for confirmation")
+
+    let vDictate = VoiceInterpreter.interpret(transcript: "Open Safari and click export", mode: .dictate)
+    check(vDictate.kind == .typeText && vDictate.text == "Open Safari and click export", "VoiceInterpreter routes non-safety speech to typeText in dictate mode")
+
+    let vDictateStop = VoiceInterpreter.interpret(transcript: "Stop listening.", mode: .dictate, isFinal: false)
+    check(vDictateStop.kind == .stopListening && vDictateStop.fireOnPartial == true, "VoiceInterpreter honors 'Stop listening' even in dictate mode")
 }
 
 print("FreefallCoreTests: \(passed) passed, \(failed) failed")
