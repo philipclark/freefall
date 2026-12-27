@@ -1,0 +1,26 @@
+{
+  "name": "freefall",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Homegrown macOS desktop vision, control, accessibility, and overlay runtime for your own AI agents — reverse engineered from OpenAI Skydive using REA.",
+  "type": "module",
+  "bin": {
+    "freefall": "./dist/cli.js"
+  },
+  "scripts": {
+    "build:swift": "cd swift/FreefallEngine && swift build -c release",
+    "build:ts": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "build": "npm run build:swift && npm run build:ts",
+    "test:swift": "cd swift/FreefallEngine && swift run -c release freefall-core-tests",
+    "test:ts": "node --test dist/**/*.test.js",
+    "test": "npm run build && npm run test:swift && npm run test:ts",
+    "bench": "npm run build && node dist/bench.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}

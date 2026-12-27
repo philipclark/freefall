@@ -1,0 +1,62 @@
+import Foundation
+import AppKit
+import ApplicationServices
+import Carbon
+import CoreGraphics
+
+struct PermissionReport: Codable {
+    let screenRecording: Bool
+    let accessibility: Bool
+    let inputMonitoring: Bool
+    let secureInputActive: Bool
+    let processPath: String
+    let hints: [String]
+}
+
+enum PermissionsChecker {
+    static func status(
+        prompt: Bool = false,
+        prePromptAuthorize: (() throws -> Void)? = nil
+    ) throws -> PermissionReport {
+        let screenOK: Bool
+        if prompt {
+            try prePromptAuthorize?()
+            screenOK = CGRequestScreenCaptureAccess()
+        } else {
+            screenOK = CGPreflightScreenCaptureAccess()
+        }
+
+        if prompt {
+            try prePromptAuthorize?()
+        }
+        let axOptions = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
+        let axOK = AXIsProcessTrustedWithOptions(axOptions)
+
+        let listenOK = CGPreflightListenEventAccess()
+        let secureInput = IsSecureEventInputEnabled()
+        let procPath = ProcessInfo.processInfo.arguments.first ?? "freefall-engine"
+
+        var hints: [String] = []
+        if !screenOK {
+            hints.append("Grant Screen & System Audio Recording to your terminal/agent host or freefall-engine in System Settings -> Privacy & Security -> Screen & System Audio Recording.")
+        }
+        if !axOK {
+            hints.append("Grant Accessibility in System Settings -> Privacy & Security -> Accessibility so Freefall can read AX trees and synthesize input.")
+        }
+        if !listenOK {
+            hints.append("Optional: Grant Input Monitoring in System Settings -> Privacy & Security -> Input Monitoring to enable Double-Escape & human-conflict InputGuard.")
+        }
+        if secureInput {
+            hints.append("macOS Secure Input is currently active (e.g. password field focused); synthetic keyboard events may be blocked until focus leaves the secure field.")
+        }
+
+        return PermissionReport(
+            screenRecording: screenOK,
+            accessibility: axOK,
+            inputMonitoring: listenOK,
+            secureInputActive: secureInput,
+            processPath: procPath,
+            hints: hints
+        )
+    }
+}
