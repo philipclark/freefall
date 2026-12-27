@@ -11,6 +11,8 @@
     "build:swift": "cd swift/FreefallEngine && swift build -c release",
     "build:ts": "tsc -p tsconfig.json && chmod +x dist/cli.js",
     "build": "npm run build:swift && npm run build:ts",
+    "build:app": "npm run build && bash scripts/build-app.sh",
+    "gui": "node dist/cli.js gui",
     "test:swift": "cd swift/FreefallEngine && swift run -c release freefall-core-tests",
     "test:ts": "node --test dist/**/*.test.js",
     "test": "npm run build && npm run test:swift && npm run test:ts",

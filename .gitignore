@@ -8,3 +8,5 @@ dist/
 *.sqlite3-shm
 *.log
 *.sock
+Freefall.app/
+*.iconset/

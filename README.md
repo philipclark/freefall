@@ -17,7 +17,8 @@ See [docs/REVERSE_ENGINEERING_DOSSIER.md](docs/REVERSE_ENGINEERING_DOSSIER.md) f
 - **`src/` (Node >=22.13.0 TypeScript, zero runtime dependencies)**:
   - **MCP Server (`freefall mcp`)**: JSON-RPC 2.0 stdio Model Context Protocol server exposing 23 tools (including `route_step` for tiered fast/frontier routing) for Claude Code, Codex, Gemini, Cursor, T3 Code, or custom MCP clients.
   - **Tiered Model Router (`src/modelRouter.ts`, `freefall run` / `freefall route`)**: Routes routine UI execution (`ax_snapshot(diffOnly: true)`, `ax_action`, batched `run_script`) to a fast/cheap model tier (e.g., Haiku / Flash / GPT-4o-mini) and automatically escalates to a frontier model (e.g., Opus / GPT-5) only for initial planning, visual ambiguity, high-risk actions, `outcomeUnknown`, or repeated failures—with automatic screenshot pruning (max 2 images in context), periodic VFS checkpoint compaction, and token-savings tracking.
-  - **CLI (`freefall`)**: Direct terminal control (`doctor`, `daemon`, `capture`, `ax`, `exec`, `draw`, `clear`, `windows`, `route`, `run`).
+  - **Native macOS Floating HUD (`Freefall.app`, `freefall gui`)**: Minimalist always-on-top SwiftUI HUD pill + menu bar companion (excluded from `ScreenCaptureKit` captures) showing plain-English live actions, an always-visible Stop button, approval prompts for destructive actions, and an optional Diagnostics drawer.
+  - **CLI (`freefall`)**: Direct terminal control (`gui`, `doctor`, `daemon`, `capture`, `ax`, `exec`, `draw`, `clear`, `windows`, `route`, `run`, `eval`).
   - **SQLite Task & Scratchpad VFS (`~/.freefall/freefall.sqlite3`)**: WAL-mode multi-process-safe task queue & virtual filesystem scratchpad (`list`, `write`, `append`, `read`, `patch`, `search`).
 - **`skills/freefall/SKILL.md`**: Drop-in agent skill instructions.
 
@@ -47,6 +48,15 @@ Check macOS permissions and daemon health:
 ./dist/cli.js doctor
 # To trigger macOS permission dialogs:
 ./dist/cli.js doctor --prompt
+```
+
+### Launch the macOS Floating HUD (`Freefall.app`)
+
+Build the native macOS app bundle (with app icon) and launch it:
+
+```bash
+npm run build:app
+./dist/cli.js gui    # or double-click Freefall.app in Finder
 ```
 
 ### Connect to Your Own Agents (MCP)

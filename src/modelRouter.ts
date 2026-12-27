@@ -1846,6 +1846,82 @@ export type ToolExecutedAuditHook = (info: {
   commandKeyHeld: boolean;
 }) => void;
 
+export interface RunnerProgressEvent {
+  type: "start" | "step_start" | "action" | "interrupted" | "done";
+  step?: number;
+  maxSteps?: number;
+  tier?: ModelTier;
+  tool?: string;
+  label: string;
+  completed?: boolean;
+  summary?: string;
+}
+
+/**
+ * Translates internal Freefall tool calls into calm, plain-English action descriptions
+ * suitable for the floating macOS HUD (never exposing raw `#elementID` or internal RPC names).
+ */
+export function describeToolActionForHumans(
+  name: string,
+  args: Record<string, unknown>,
+  resolvedAxLabel?: string
+): string {
+  const cleanLabel = (raw: string | undefined): string | null => {
+    if (!raw) return null;
+    const stripped = raw.replace(/^\[[^\]]+\]\s*/, "").replace(/^"(.*)"$/, "$1").trim();
+    return stripped ? safeSliceUtf16(stripped, 42) : null;
+  };
+  switch (name) {
+    case "app_activate":
+      return typeof args.app === "string" && args.app.trim()
+        ? `Switching to ${safeSliceUtf16(args.app.trim(), 32)}…`
+        : "Switching apps…";
+    case "ax_snapshot":
+      return typeof args.appName === "string" && args.appName.trim()
+        ? `Inspecting ${safeSliceUtf16(args.appName.trim(), 32)}…`
+        : "Reading window controls…";
+    case "ax_action": {
+      const target = cleanLabel(resolvedAxLabel);
+      const act = typeof args.action === "string" ? normalizeAxActionName(args.action) : "press";
+      if (act === "setvalue") return target ? `Updating "${target}"…` : "Updating field…";
+      if (act === "focus") return target ? `Focusing "${target}"…` : "Focusing control…";
+      if (act === "showmenu") return target ? `Opening "${target}" menu…` : "Opening menu…";
+      return target ? `Clicking "${target}"…` : "Clicking control…";
+    }
+    case "screen_capture":
+      return "Looking at the screen…";
+    case "input_type": {
+      const txt = typeof args.text === "string" ? args.text.replace(/\s+/g, " ").trim() : "";
+      return txt ? `Typing "${safeSliceUtf16(txt, 28)}"…` : "Typing text…";
+    }
+    case "input_click":
+      return "Clicking on screen…";
+    case "input_move":
+      return "Moving pointer…";
+    case "input_drag":
+      return "Dragging on screen…";
+    case "input_scroll":
+      return "Scrolling…";
+    case "input_key":
+    case "input_hotkey":
+      return typeof args.key === "string" && args.key.trim()
+        ? `Pressing ${safeSliceUtf16(args.key.trim(), 20)}…`
+        : "Pressing shortcut…";
+    case "run_script":
+      return "Performing desktop actions…";
+    case "overlay_draw":
+      return "Highlighting target on screen…";
+    case "overlay_clear":
+      return "Clearing screen highlight…";
+    case "set_plan":
+      return "Planning steps…";
+    case "finish_task":
+      return "Finishing up…";
+    default:
+      return "Working…";
+  }
+}
+
 export class TieredAgentRunner {
   private readonly config: Required<
     Pick<
@@ -1860,6 +1936,7 @@ export class TieredAgentRunner {
   private readonly store?: TaskVFSStore;
   private readonly checkHeldKeys?: (signal?: AbortSignal) => Promise<boolean>;
   private readonly onToolExecuted?: ToolExecutedAuditHook;
+  private readonly onProgress?: (event: RunnerProgressEvent) => void;
 
   constructor(opts: {
     config: RouterConfig;
@@ -1871,6 +1948,8 @@ export class TieredAgentRunner {
     checkHeldKeys?: (signal?: AbortSignal) => Promise<boolean>;
     /** Optional audit hook called right before every non-meta tool executes (R21 #3). */
     onToolExecuted?: ToolExecutedAuditHook;
+    /** Optional live plain-English progress callback for GUI/HUD status updates. */
+    onProgress?: (event: RunnerProgressEvent) => void;
   }) {
     this.config = {
       fast: opts.config.fast,
@@ -1892,6 +1971,7 @@ export class TieredAgentRunner {
     this.store = opts.store;
     this.checkHeldKeys = opts.checkHeldKeys;
     this.onToolExecuted = opts.onToolExecuted;
+    this.onProgress = opts.onProgress;
   }
 
   private async updateTaskStateSafe(taskId: number | undefined, state: "active" | "queued" | "done", signal?: AbortSignal): Promise<void> {
@@ -2010,6 +2090,13 @@ export class TieredAgentRunner {
             ? [forceFrontierReason, ...decision.reasons]
             : decision.reasons;
       const spec = tier === "frontier" ? this.config.frontier : this.config.fast;
+      this.onProgress?.({
+        type: "step_start",
+        step,
+        maxSteps: this.config.maxSteps,
+        tier,
+        label: !hasActivePlan ? "Planning steps…" : pendingFinishVerification ? "Verifying result…" : "Thinking…"
+      });
 
       const systemPrompt =
         tier === "frontier"
@@ -2386,6 +2473,21 @@ export class TieredAgentRunner {
 
         try {
           this.onToolExecuted?.({ tier, name: tc.name, arguments: tc.arguments, commandKeyHeld });
+          const resolvedForUi =
+            tc.name === "ax_action" && sessionAxState
+              ? (() => {
+                  const r = resolveAxElementForAction(sessionAxState, tc.arguments);
+                  return r.ok ? r.label : undefined;
+                })()
+              : undefined;
+          this.onProgress?.({
+            type: "action",
+            step,
+            maxSteps: this.config.maxSteps,
+            tier,
+            tool: tc.name,
+            label: describeToolActionForHumans(tc.name, tc.arguments, resolvedForUi)
+          });
           const blocks = await this.executeTool(tc.name, tc.arguments, opts.signal);
           commandKeyHeld = updateCommandHeldState(tc, commandKeyHeld);
           if (tc.name === "ax_snapshot") {

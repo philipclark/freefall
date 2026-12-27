@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "FreefallCore", targets: ["FreefallCore"]),
         .executable(name: "freefall-engine", targets: ["FreefallEngine"]),
+        .executable(name: "freefall-app", targets: ["FreefallApp"]),
         .executable(name: "freefall-core-tests", targets: ["FreefallCoreTests"])
     ],
     targets: [
@@ -26,6 +27,16 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("ScreenCaptureKit")
+            ]
+        ),
+        .executableTarget(
+            name: "FreefallApp",
+            path: "Sources/FreefallApp",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("CoreGraphics")
             ]
         ),
         .executableTarget(

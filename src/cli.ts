@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { EngineClient, computeScriptTimeoutMs } from "./engineClient.js";
 
 function usage(): void {
   console.log(`freefall — Homegrown Skydive macOS desktop runtime for your own AI agents
 
 Usage:
+  freefall gui                              Launch the native macOS Freefall floating HUD & menu bar app
   freefall mcp                              Start the stdio MCP server (auto-starts native daemon)
   freefall doctor [--prompt]                Check macOS permissions, daemon health, and display info
   freefall daemon <start|stop|status>       Manage the native freefall-engine background daemon
@@ -151,6 +154,28 @@ async function main(): Promise<void> {
 
   try {
     switch (cmd) {
+      case "gui": {
+        const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+        const appBundle = path.join(repoRoot, "Freefall.app");
+        const rawBin = path.join(repoRoot, "swift", "FreefallEngine", ".build", "release", "freefall-app");
+        if (fs.existsSync(appBundle)) {
+          const child = spawn("open", [appBundle], { detached: true, stdio: "ignore" });
+          child.unref();
+          console.log(JSON.stringify({ launched: appBundle }));
+        } else if (fs.existsSync(rawBin)) {
+          const child = spawn(rawBin, [], {
+            detached: true,
+            stdio: "ignore",
+            env: { ...process.env, FREEFALL_REPO_ROOT: repoRoot }
+          });
+          child.unref();
+          console.log(JSON.stringify({ launched: rawBin }));
+        } else {
+          throw new Error("Freefall GUI app is not built yet. Run `npm run build:app` first.");
+        }
+        break;
+      }
+
       case "daemon": {
         const sub = args[1] ?? "status";
         if (sub === "start") {
@@ -336,7 +361,7 @@ async function main(): Promise<void> {
           import("./cliModelBackend.js")
         ]);
         const valueFlags = new Set(["--backend", "--fast-model", "--frontier-model", "--fast-provider", "--frontier-provider", "--max-steps"]);
-        const boolFlags = new Set(["--no-plan", "--verify-finish"]);
+        const boolFlags = new Set(["--no-plan", "--verify-finish", "--stream-events"]);
         let backendRaw: string | undefined;
         let fastModel: string | undefined;
         let frontierModel: string | undefined;
@@ -345,6 +370,7 @@ async function main(): Promise<void> {
         let maxStepsRaw: string | undefined;
         let noPlan = false;
         let verifyFinish = false;
+        let streamEvents = false;
         let endOfFlags = false;
         const goalParts: string[] = [];
         for (let i = 1; i < args.length; i++) {
@@ -360,6 +386,7 @@ async function main(): Promise<void> {
           if (!endOfFlags && boolFlags.has(tok)) {
             if (tok === "--no-plan") noPlan = true;
             if (tok === "--verify-finish") verifyFinish = true;
+            if (tok === "--stream-events") streamEvents = true;
             continue;
           }
           if (!endOfFlags && valueFlags.has(tok)) {
@@ -416,8 +443,14 @@ async function main(): Promise<void> {
         const backend = createModelBackend(backendMode);
         const store = new TaskVFSStore();
         const sig = attachTerminationAbort();
+        const emitStreamEvent = (ev: Record<string, unknown>) => {
+          if (streamEvents) {
+            process.stdout.write(`${JSON.stringify(ev)}\n`);
+          }
+        };
         try {
           const mcp = new FreefallMCPServer(client, store);
+          emitStreamEvent({ type: "start", label: goal, maxSteps: cfg.maxSteps ?? 40 });
           const runner = new TieredAgentRunner({
             config: cfg,
             backend,
@@ -427,10 +460,32 @@ async function main(): Promise<void> {
               const st = await client.call<{ heldKeys?: string[]; heldModifiers?: string[] }>("safety.status", {}, { timeoutMs: 2000, signal });
               return hasHeldCommandKey(st?.heldKeys, st?.heldModifiers);
             },
-            executeTool: (name, toolArgs, signal) => mcp.invokeTool(name, toolArgs, signal)
+            onProgress: (ev) => {
+              emitStreamEvent(ev as unknown as Record<string, unknown>);
+            },
+            executeTool: async (name, toolArgs, signal) => {
+              // When running via HUD (`--stream-events`), draw a subtle click-through ring at click coordinates
+              if (streamEvents && name === "input_click" && typeof toolArgs.x === "number" && typeof toolArgs.y === "number") {
+                client
+                  .call("overlay.draw_dsl", { script: `circle ${Math.round(toolArgs.x)},${Math.round(toolArgs.y)},28 cyan id ff-hud-ring` }, 1000)
+                  .catch(() => {});
+              }
+              return mcp.invokeTool(name, toolArgs, signal);
+            }
           });
           const res = await runner.run(goal, { startWithPlan: !noPlan, signal: sig.controller.signal });
-          console.log(JSON.stringify(res, null, 2));
+          if (streamEvents) {
+            client.call("overlay.clear", { id: "ff-hud-ring" }, 1000).catch(() => {});
+            emitStreamEvent({
+              type: "done",
+              completed: res.completed,
+              summary: res.summary,
+              label: res.completed ? "Done" : res.summary,
+              step: res.steps.length
+            });
+          } else {
+            console.log(JSON.stringify(res, null, 2));
+          }
           if (!res.completed) {
             process.exitCode = 1;
           }
