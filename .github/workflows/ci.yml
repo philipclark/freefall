@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  lint:
+    name: Lint & Typecheck (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint & check formatting (Biome)
+        run: npm run lint:ts
+
+      - name: Typecheck (TypeScript)
+        run: npm run typecheck
+
+      - name: Lint shell scripts (ShellCheck)
+        run: shellcheck scripts/*.sh
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        shell: bash
+        run: |
+          (cd "${RUNNER_TEMP}" && bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash))
+          "${RUNNER_TEMP}/actionlint" -color
+
+  macos:
+    name: Swift Lint, Build & Tests (macOS)
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: swift/FreefallEngine/.build
+          key: ${{ runner.os }}-spm-${{ hashFiles('swift/FreefallEngine/Package.swift', 'swift/FreefallEngine/Sources/**/*.swift', 'swift/FreefallEngine/Tests/**/*.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Print toolchain versions
+        run: |
+          swift --version
+          node --version
+
+      - name: Lint Swift (swift-format)
+        run: npm run lint:swift
+
+      - name: Build and run Swift + TypeScript tests
+        run: npm test
+
+      - name: Smoke-test Freefall.app bundle build
+        env:
+          FREEFALL_CODESIGN_IDENTITY: "-"
+        run: |
+          bash scripts/build-app.sh
+          codesign --verify --deep --strict Freefall.app

@@ -1,0 +1,179 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Override version bump type (defaults to automatic detection from conventional commits)
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Rolling Release PR & GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check if HEAD is a merged Release PR
+        id: check_merged
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          is_release_merge="false"
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            merged_count="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" \
+              --jq '[.[] | select(.merged_at != null and .head.ref == "release/next")] | length' 2>/dev/null || echo "0")"
+            head_subject="$(git log -1 --format=%s)"
+            if [[ "${merged_count}" -gt 0 ]] || [[ "${head_subject}" =~ ^chore\(release\):[[:space:]]v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+              is_release_merge="true"
+            fi
+          fi
+          echo "is_release_merge=${is_release_merge}" >> "${GITHUB_OUTPUT}"
+
+      - name: Tag and publish GitHub Release
+        if: steps.check_merged.outputs.is_release_merge == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(node -e 'const v = JSON.parse(require("fs").readFileSync("version.json", "utf8")); process.stdout.write(String(v.version));')"
+          BUILD="$(node -e 'const v = JSON.parse(require("fs").readFileSync("version.json", "utf8")); process.stdout.write(String(v.build));')"
+          TAG="v${VERSION}"
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; skipping release creation."
+          else
+            node scripts/release-notes.mjs extract-release --version "${VERSION}" > "${RUNNER_TEMP}/release-notes.md"
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG} (build ${BUILD})" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+            echo "Published GitHub Release ${TAG} (build ${BUILD})"
+          fi
+
+          git push origin --delete release/next 2>/dev/null || true
+
+      - name: Detect unreleased version bump
+        id: detect
+        if: steps.check_merged.outputs.is_release_merge != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          BUMP_OVERRIDE: ${{ inputs.bump || 'auto' }}
+        run: |
+          existing_pr="$(gh pr list --head release/next --base main --state open --json number --jq '.[0].number // ""')"
+          echo "existing_pr=${existing_pr}" >> "${GITHUB_OUTPUT}"
+
+          # If a rolling Release PR is already open and this push only added non-user-facing
+          # commits (chore/ci/docs/etc.), leave the open PR and any manual edits intact.
+          if [[ "${EVENT_NAME}" == "push" && -n "${existing_pr}" ]]; then
+            if [[ -n "${BEFORE_SHA}" && "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              push_bump="$(node scripts/release-notes.mjs detect-bump --since "${BEFORE_SHA}" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(d.bump);')"
+              if [[ "${push_bump}" == "none" ]]; then
+                echo "No user-facing commits in this push; keeping open Release PR #${existing_pr} untouched."
+                echo "bump=none" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
+            fi
+          fi
+
+          info="$(node scripts/release-notes.mjs detect-bump --override "${BUMP_OVERRIDE}")"
+          echo "${info}"
+          bump="$(printf '%s' "${info}" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(d.bump);')"
+          next_version="$(printf '%s' "${info}" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(d.nextVersion ?? "");')"
+          next_build="$(printf '%s' "${info}" | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); process.stdout.write(String(d.nextBuild));')"
+
+          {
+            echo "bump=${bump}"
+            echo "next_version=${next_version}"
+            echo "next_build=${next_build}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Generate bundled changelog notes (git-cliff)
+        if: steps.check_merged.outputs.is_release_merge != 'true' && steps.detect.outputs.bump != 'none'
+        uses: orhun/git-cliff-action@v4
+        with:
+          config: cliff.toml
+          args: --unreleased --strip header --tag v${{ steps.detect.outputs.next_version }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          OUTPUT: ${{ runner.temp }}/cliff-notes.md
+
+      - name: Create or update rolling Release PR
+        if: steps.check_merged.outputs.is_release_merge != 'true' && steps.detect.outputs.bump != 'none'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP: ${{ steps.detect.outputs.bump }}
+          NEXT_VERSION: ${{ steps.detect.outputs.next_version }}
+          NEXT_BUILD: ${{ steps.detect.outputs.next_build }}
+          EXISTING_PR: ${{ steps.detect.outputs.existing_pr }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B release/next
+          node scripts/bump-version.mjs "${BUMP}"
+          node scripts/release-notes.mjs prepend-changelog \
+            --version "${NEXT_VERSION}" \
+            --build "${NEXT_BUILD}" \
+            --notes-file "${RUNNER_TEMP}/cliff-notes.md"
+
+          git add version.json package.json package-lock.json swift/FreefallEngine/Sources/FreefallEngineRuntime/RPCServer.swift CHANGELOG.md
+          git commit -m "chore(release): v${NEXT_VERSION} (build ${NEXT_BUILD})"
+          git push --force origin release/next
+
+          notes="$(node scripts/release-notes.mjs extract-release --version "${NEXT_VERSION}")"
+          cat > "${RUNNER_TEMP}/pr-body.md" <<EOF
+          ## Release v${NEXT_VERSION} (build ${NEXT_BUILD})
+
+          This rolling release PR bundles all unreleased user-facing changes since the last tag.
+
+          - Edit \`CHANGELOG.md\` in this PR before merging if you want to condense or rewrite any highlights.
+          - Merging this PR will automatically create tag \`v${NEXT_VERSION}\` and publish the GitHub Release using the exact notes from \`CHANGELOG.md\`.
+
+          ---
+
+          ${notes}
+          EOF
+
+          if [[ -n "${EXISTING_PR}" ]]; then
+            gh pr edit "${EXISTING_PR}" \
+              --title "chore(release): v${NEXT_VERSION}" \
+              --body-file "${RUNNER_TEMP}/pr-body.md"
+            echo "Updated Release PR #${EXISTING_PR} for v${NEXT_VERSION}"
+          else
+            gh pr create \
+              --base main \
+              --head release/next \
+              --title "chore(release): v${NEXT_VERSION}" \
+              --body-file "${RUNNER_TEMP}/pr-body.md"
+            echo "Created Release PR for v${NEXT_VERSION}"
+          fi

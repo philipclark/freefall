@@ -13,15 +13,28 @@
     "build": "npm run build:swift && npm run build:ts",
     "build:app": "npm run build && bash scripts/build-app.sh",
     "gui": "node dist/cli.js gui",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint:ts": "biome check --error-on-warnings",
+    "lint:swift": "swift format lint --configuration .swift-format --strict --recursive swift/FreefallEngine/Sources swift/FreefallEngine/Tests swift/FreefallEngine/Package.swift",
+    "lint": "npm run lint:ts && npm run typecheck && npm run lint:swift",
+    "format:ts": "biome check --write",
+    "format:swift": "swift format format --configuration .swift-format --in-place --recursive swift/FreefallEngine/Sources swift/FreefallEngine/Tests swift/FreefallEngine/Package.swift",
+    "format": "npm run format:ts && npm run format:swift",
     "test:swift": "cd swift/FreefallEngine && swift run -c release freefall-core-tests",
     "test:ts": "node --test dist/**/*.test.js",
     "test": "npm run build && npm run test:swift && npm run test:ts",
-    "bench": "npm run build && node dist/bench.js"
+    "bench": "npm run build && node dist/bench.js",
+    "bench:voice": "npm run build && node dist/voiceBench.js --verbose",
+    "version:patch": "node scripts/bump-version.mjs patch",
+    "version:minor": "node scripts/bump-version.mjs minor",
+    "version:major": "node scripts/bump-version.mjs major",
+    "version:build": "node scripts/bump-version.mjs build"
   },
   "engines": {
     "node": ">=22.13.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2"
   }
