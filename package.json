@@ -1,6 +1,6 @@
 {
   "name": "freefall",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Homegrown macOS desktop vision, control, accessibility, and overlay runtime for your own AI agents — reverse engineered from OpenAI Skydive using REA.",
   "type": "module",

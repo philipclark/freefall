@@ -2205,7 +2205,7 @@ final class RPCServer {
         switch method {
         case "ping":
             return [
-                "ok": true, "engine": "freefall-engine", "version": "0.1.0",
+                "ok": true, "engine": "freefall-engine", "version": "0.2.0",
                 "pid": ProcessInfo.processInfo.processIdentifier
             ]
 
