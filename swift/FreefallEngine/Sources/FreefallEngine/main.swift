@@ -1,6 +1,6 @@
-import Foundation
 import AppKit
 import Darwin
+import Foundation
 import FreefallEngineRuntime
 
 // Ignore SIGPIPE process-wide so disconnected Unix socket readers never kill the daemon.
@@ -40,7 +40,8 @@ if useStdio {
 } else {
     do {
         try host.startUnixSocket(path: socketPath)
-        let readyMsg = "{\"status\":\"ready\",\"socket\":\"\(socketPath)\",\"pid\":\(ProcessInfo.processInfo.processIdentifier)}\n"
+        let readyMsg =
+            "{\"status\":\"ready\",\"socket\":\"\(socketPath)\",\"pid\":\(ProcessInfo.processInfo.processIdentifier)}\n"
         if let data = readyMsg.data(using: .utf8) {
             FileHandle.standardError.write(data)
         }

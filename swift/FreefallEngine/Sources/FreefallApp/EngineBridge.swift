@@ -1,5 +1,7 @@
-import Foundation
+import AVFoundation
 import AppKit
+import Foundation
+import FreefallCore
 import FreefallEngineRuntime
 
 struct HUDTimelineStep: Identifiable, Equatable {
@@ -27,6 +29,105 @@ struct HUDLayoutSignature: Equatable {
     let visibleStepCount: Int
 }
 
+enum ModelPreset: String, CaseIterable, Identifiable {
+    case sonnet56 = "sonnet_5_6"
+    case opus56 = "opus_5_6"
+    case haiku55 = "haiku_5_5"
+    case tiered56 = "tiered_5_6"
+    case sonnet = "sonnet"
+    case opus = "opus"
+    case codex = "codex"
+
+    var id: String { rawValue }
+
+    var shortLabel: String {
+        switch self {
+        case .sonnet56: return "Sonnet 5.6"
+        case .opus56: return "Opus 5.6"
+        case .haiku55: return "Haiku 5.5"
+        case .tiered56: return "Auto 5.6"
+        case .sonnet: return "Sonnet 4.6"
+        case .opus: return "Opus 4.6"
+        case .codex: return "Codex"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .sonnet56: return "Claude Sonnet 5.6 (Fast)"
+        case .opus56: return "Claude Opus 5.6 (Smart)"
+        case .haiku55: return "Claude Haiku 5.5 (Turbo)"
+        case .tiered56: return "Auto (Haiku 5.5 + Opus 5.6)"
+        case .sonnet: return "Claude Sonnet 4.6"
+        case .opus: return "Claude Opus 4.6"
+        case .codex: return "OpenAI Codex (GPT-5)"
+        }
+    }
+
+    func cliArgs() -> [String] {
+        switch self {
+        case .sonnet56:
+            return [
+                "--frontier-only",
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-sonnet-5-6",
+                "--frontier-model", "claude-sonnet-5-6"
+            ]
+        case .opus56:
+            return [
+                "--frontier-only",
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-opus-5-6",
+                "--frontier-model", "claude-opus-5-6"
+            ]
+        case .haiku55:
+            return [
+                "--frontier-only",
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-haiku-5-5",
+                "--frontier-model", "claude-haiku-5-5"
+            ]
+        case .tiered56:
+            return [
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-haiku-5-5",
+                "--frontier-model", "claude-opus-5-6"
+            ]
+        case .sonnet:
+            return [
+                "--frontier-only",
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-sonnet-4-6",
+                "--frontier-model", "claude-sonnet-4-6"
+            ]
+        case .opus:
+            return [
+                "--frontier-only",
+                "--effort", "low",
+                "--fast-provider", "anthropic",
+                "--frontier-provider", "anthropic",
+                "--fast-model", "claude-opus-4-6",
+                "--frontier-model", "claude-opus-4-6"
+            ]
+        case .codex:
+            return [
+                "--fast-provider", "openai",
+                "--frontier-provider", "openai"
+            ]
+        }
+    }
+}
+
 enum BackendChoice: String, CaseIterable, Identifiable {
     case auto = "auto"
     case cli = "cli"
@@ -45,7 +146,8 @@ enum BackendChoice: String, CaseIterable, Identifiable {
 enum PathResolver {
     private static let cachedAppIcon: NSImage? = {
         if let resURL = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
-           let img = NSImage(contentsOf: resURL) {
+            let img = NSImage(contentsOf: resURL)
+        {
             return img
         }
         let fallback = URL(fileURLWithPath: repoRoot()).appendingPathComponent("assets/AppIcon.png")
@@ -116,7 +218,9 @@ enum EngineSocketRPC {
         }
     }
 
-    static func call(method: String, params: [String: Any] = [:], timeoutSec: Double = 2.0) async throws -> [String: Any] {
+    static func call(method: String, params: [String: Any] = [:], timeoutSec: Double = 2.0) async throws -> [String:
+        Any]
+    {
         let sockPath = PathResolver.socketPath()
         let payloadObj: [String: Any] = [
             "jsonrpc": "2.0",
@@ -146,7 +250,8 @@ enum EngineSocketRPC {
         }
         defer { Darwin.close(fd) }
 
-        var tv = timeval(tv_sec: Int(timeoutSec), tv_usec: Int32((timeoutSec.truncatingRemainder(dividingBy: 1.0)) * 1_000_000))
+        var tv = timeval(
+            tv_sec: Int(timeoutSec), tv_usec: Int32((timeoutSec.truncatingRemainder(dividingBy: 1.0)) * 1_000_000))
         _ = withUnsafePointer(to: &tv) { ptr in
             Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, ptr, socklen_t(MemoryLayout<timeval>.size))
         }
@@ -240,37 +345,85 @@ private final class StderrAccumulator: @unchecked Sendable {
     }
 }
 
+/// Isolated high-frequency (~30 Hz) microphone meter state so waveform & border animations
+/// NEVER trigger full `FloatingHUDView` / `GeometryReader` / menu bar redraws on every audio frame.
+@MainActor
+final class VoiceMeterState: ObservableObject {
+    @Published var audioLevel: Double = 0.0
+    @Published var speechActive = false
+}
+
 @MainActor
 final class FreefallViewModel: ObservableObject {
     @Published var daemonRunning = false
     @Published var accessibilityGranted = true
     @Published var screenRecordingGranted = true
+    @Published var microphoneGranted = true
+    @Published var inputMonitoringGranted = false
     @Published var isInterrupted = false
     @Published var interruptReason = ""
     @Published var pendingConfirmation: PendingConfirmInfo? = nil
+
+    // Isolated high-frequency voice meter (observed only by waveform & border subviews)
+    let voiceMeter = VoiceMeterState()
+
+    // Live Voice-to-Text & Instant Reaction state (pushed zero-IPC from embedded VoiceEngine)
+    @Published var voiceListening = false
+    @Published var voiceWarmedUp = false
+    @Published var voiceBackendLabel = "Apple Neural Engine"
+    @Published var voiceMode: VoiceListenMode = .liveReact
+    @Published var voiceSpokenFeedback = false
+    @Published var voiceConfirmedText = ""
+    @Published var voiceVolatileText = ""
+    @Published var voiceLastFinalText: String? = nil
+    @Published var voiceIntentSummary = ""
+    @Published var voiceIntentTier: VoiceIntentTier = .none
+    @Published var voiceLastReaction: String? = nil
+    @Published var voiceLatencyBadge: String? = nil
 
     @Published var goalText = ""
     @Published var activeGoal = ""
     @Published var isRunning = false
     @Published var currentActionLabel = "Ready"
     @Published var currentStep = 0
-    @Published var maxSteps = 40
+    @Published var maxSteps: Int? = nil
+    @Published var maxDurationMs = 600_000
     @Published var steps: [HUDTimelineStep] = []
     @Published var lastOutcomeMessage: String? = nil
     @Published var lastOutcomeSucceeded = true
 
     @Published var showStepsDrawer = false
     @Published var showDiagnostics = false
+    @Published var modelPreset: ModelPreset = {
+        if let raw = UserDefaults.standard.string(forKey: "freefall.modelPreset"),
+            let preset = ModelPreset(rawValue: raw)
+        {
+            return preset
+        }
+        return .sonnet56
+    }()
+    {
+        didSet {
+            UserDefaults.standard.set(modelPreset.rawValue, forKey: "freefall.modelPreset")
+        }
+    }
     @Published var backendChoice: BackendChoice = .auto
     @Published var verifyFinish = true
     @Published var testHighlightActive = false
 
     var onStatusChanged: (() -> Void)?
+    var onRestoreExternalFocusForVoice: (() -> Void)?
+    var onActivateForTextInput: (() -> Void)?
+
+    func activateForTextInput() {
+        onActivateForTextInput?()
+    }
 
     private var embeddedEngine: FreefallEngineHost?
     private var pollTimer: Timer?
     private var runnerProcess: Process?
     private var stdoutLineBuffer = ""
+    private var lastReportedVoiceError: String? = nil
 
     var missingPermissions: Bool {
         daemonRunning && (!accessibilityGranted || !screenRecordingGranted)
@@ -293,12 +446,19 @@ final class FreefallViewModel: ObservableObject {
     var menuBarStatusText: String {
         if pendingConfirmation != nil { return "Freefall · Needs OK" }
         if isInterrupted { return "Freefall · Paused" }
+        if voiceListening { return "Freefall · Listening" }
         if isRunning { return "Freefall · Working" }
         if missingPermissions { return "Freefall · Setup Needed" }
         return daemonRunning ? "Freefall · Ready" : "Freefall · Offline"
     }
 
     func startPolling() {
+        if ProcessInfo.processInfo.environment["FREEFALL_PREVIEW_RUNNING"] == "1" {
+            isRunning = true
+            currentStep = 4
+            activeGoal = "Export Q4 report from Safari"
+            currentActionLabel = "Clicking Export button…"
+        }
         Task {
             await ensureDaemonAndRefresh()
         }
@@ -336,16 +496,27 @@ final class FreefallViewModel: ObservableObject {
             let newReason = (safety["interruptionReason"] as? String) ?? ""
             let newConfirm: PendingConfirmInfo?
             if let cid = safety["pendingConfirmationId"] as? String, !cid.isEmpty {
-                newConfirm = PendingConfirmInfo(id: cid, message: "Approve pending desktop action? (\(cid))")
+                let cmsg = (safety["pendingConfirmationMessage"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                newConfirm = PendingConfirmInfo(
+                    id: cid,
+                    message: (cmsg?.isEmpty == false) ? cmsg! : "Approve pending desktop action? (\(cid))"
+                )
             } else {
                 newConfirm = nil
             }
 
             var newAX = accessibilityGranted
             var newScreen = screenRecordingGranted
-            if let perms = try? await EngineSocketRPC.call(method: "permissions.status", params: ["prompt": false], timeoutSec: 1.0) {
+            var newMic = microphoneGranted
+            var newInputMon = inputMonitoringGranted
+            if let perms = try? await EngineSocketRPC.call(
+                method: "permissions.status", params: ["prompt": false], timeoutSec: 1.0)
+            {
                 newAX = (perms["accessibility"] as? Bool) ?? newAX
                 newScreen = (perms["screenRecording"] as? Bool) ?? newScreen
+                newMic = (perms["microphone"] as? Bool) ?? newMic
+                newInputMon = (perms["inputMonitoring"] as? Bool) ?? newInputMon
             }
 
             if daemonRunning != newRunning { daemonRunning = newRunning; changed = true }
@@ -354,6 +525,8 @@ final class FreefallViewModel: ObservableObject {
             if pendingConfirmation != newConfirm { pendingConfirmation = newConfirm; changed = true }
             if accessibilityGranted != newAX { accessibilityGranted = newAX; changed = true }
             if screenRecordingGranted != newScreen { screenRecordingGranted = newScreen; changed = true }
+            if microphoneGranted != newMic { microphoneGranted = newMic; changed = true }
+            if inputMonitoringGranted != newInputMon { inputMonitoringGranted = newInputMon; changed = true }
         } catch {
             if daemonRunning { daemonRunning = false; changed = true }
             if isInterrupted { isInterrupted = false; changed = true }
@@ -378,8 +551,9 @@ final class FreefallViewModel: ObservableObject {
         // squatting on the socket, cleanly shut it down so Freefall.app can own the socket under
         // its own `dev.freefall.app` TCC identity.
         if let pong = try? await EngineSocketRPC.call(method: "ping", timeoutSec: 0.4),
-           let remotePID = pong["pid"] as? Int,
-           remotePID != myPID {
+            let remotePID = pong["pid"] as? Int,
+            remotePID != myPID
+        {
             _ = try? await EngineSocketRPC.call(method: "shutdown", timeoutSec: 1.5)
             for _ in 0..<20 {
                 try? await Task.sleep(nanoseconds: 75_000_000)
@@ -401,6 +575,7 @@ final class FreefallViewModel: ObservableObject {
             do {
                 try host.startUnixSocket(path: sock)
                 embeddedEngine = host
+                wireEmbeddedVoiceEngine(host.voiceEngine)
                 started = true
                 break
             } catch {
@@ -443,16 +618,32 @@ final class FreefallViewModel: ObservableObject {
             if let report {
                 if accessibilityGranted != report.accessibility { accessibilityGranted = report.accessibility }
                 if screenRecordingGranted != report.screenRecording { screenRecordingGranted = report.screenRecording }
+                if inputMonitoringGranted != report.inputMonitoring { inputMonitoringGranted = report.inputMonitoring }
                 if !report.screenRecording,
-                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    let url = URL(
+                        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                {
                     NSWorkspace.shared.open(url)
                 } else if !report.accessibility,
-                          let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    let url = URL(
+                        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                {
+                    NSWorkspace.shared.open(url)
+                } else if !report.inputMonitoring,
+                    let url = URL(
+                        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+                {
                     NSWorkspace.shared.open(url)
                 }
             }
             await refreshHealth()
             onStatusChanged?()
+        }
+    }
+
+    func openInputMonitoringSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -517,16 +708,17 @@ final class FreefallViewModel: ObservableObject {
             }
             testHighlightActive = true
             let script = """
-            circle 720,420,46 cyan id ff-test-ring
-            label 720,486 cyan id ff-test-lbl : Freefall Overlay Active
-            """
+                circle 720,420,46 cyan id ff-test-ring
+                label 720,486 cyan id ff-test-lbl : Freefall Overlay Active
+                """
             _ = try? await EngineSocketRPC.call(
                 method: "overlay.draw_dsl",
                 params: ["script": script, "syncRender": true],
                 timeoutSec: 2.0
             )
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            _ = try? await EngineSocketRPC.call(method: "overlay.clear", params: ["id": "ff-test-ring"], timeoutSec: 1.5)
+            _ = try? await EngineSocketRPC.call(
+                method: "overlay.clear", params: ["id": "ff-test-ring"], timeoutSec: 1.5)
             _ = try? await EngineSocketRPC.call(method: "overlay.clear", params: ["id": "ff-test-lbl"], timeoutSec: 1.5)
             testHighlightActive = false
         }
@@ -547,9 +739,11 @@ final class FreefallViewModel: ObservableObject {
         activeGoal = trimmed
         goalText = ""
         isRunning = true
+        embeddedEngine?.voiceEngine.setGoalRunning(true)
         lastOutcomeMessage = nil
         steps = []
         currentStep = 1
+        maxSteps = nil
         currentActionLabel = "Starting…"
         stdoutLineBuffer = ""
         onStatusChanged?()
@@ -567,6 +761,7 @@ final class FreefallViewModel: ObservableObject {
             "--backend",
             backendChoice.rawValue
         ])
+        args.append(contentsOf: modelPreset.cliArgs())
         if verifyFinish {
             args.append("--verify-finish")
         }
@@ -618,6 +813,7 @@ final class FreefallViewModel: ObservableObject {
                 }
                 let wasRunning = self.isRunning
                 self.isRunning = false
+                self.embeddedEngine?.voiceEngine.setGoalRunning(false)
                 self.runnerProcess = nil
                 if wasRunning && self.lastOutcomeMessage == nil {
                     if finishedProc.terminationStatus == 0 {
@@ -660,10 +856,19 @@ final class FreefallViewModel: ObservableObject {
             }
         }
         isRunning = false
+        embeddedEngine?.voiceEngine.setGoalRunning(false)
         lastOutcomeSucceeded = false
         lastOutcomeMessage = "Stopped."
         onStatusChanged?()
+        let pendingCid = pendingConfirmation?.id
         Task {
+            if let cid = pendingCid {
+                _ = try? await EngineSocketRPC.call(
+                    method: "confirm.respond",
+                    params: ["id": cid, "approve": false],
+                    timeoutSec: 1.0
+                )
+            }
             _ = try? await EngineSocketRPC.call(method: "input.release", timeoutSec: 1.0)
             _ = try? await EngineSocketRPC.call(method: "overlay.clear", params: ["id": "ff-hud-ring"], timeoutSec: 1.0)
         }
@@ -681,13 +886,17 @@ final class FreefallViewModel: ObservableObject {
     private func handleStreamLine(_ rawLine: String) {
         let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
-              let data = trimmed.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["type"] as? String else {
+            let data = trimmed.data(using: .utf8),
+            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let type = obj["type"] as? String
+        else {
             return
         }
         if let maxS = obj["maxSteps"] as? Int {
             maxSteps = maxS
+        }
+        if let maxDur = obj["maxDurationMs"] as? Int {
+            maxDurationMs = maxDur
         }
         if let step = obj["step"] as? Int {
             currentStep = step
@@ -698,6 +907,17 @@ final class FreefallViewModel: ObservableObject {
         case "step_start":
             if let lbl = obj["label"] as? String, !lbl.isEmpty {
                 currentActionLabel = lbl
+            }
+        case "approval_needed":
+            if let lbl = obj["label"] as? String, !lbl.isEmpty {
+                currentActionLabel = "Approval needed: \(lbl)"
+            } else {
+                currentActionLabel = "Waiting for approval…"
+            }
+            Task { @MainActor [weak self] in
+                await self?.refreshHealth()
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                await self?.refreshHealth()
             }
         case "action":
             if let lbl = obj["label"] as? String, !lbl.isEmpty {
@@ -720,9 +940,187 @@ final class FreefallViewModel: ObservableObject {
             lastOutcomeMessage = String(summary.prefix(160))
             currentActionLabel = completed ? "Done" : "Stopped"
             isRunning = false
+            embeddedEngine?.voiceEngine.setGoalRunning(false)
         default:
             break
         }
         onStatusChanged?()
+    }
+
+    // MARK: - Live Voice-to-Text Integration (Zero-IPC In-Process Bridge)
+
+    private func wireEmbeddedVoiceEngine(_ voice: VoiceEngine) {
+        voiceBackendLabel = voice.backendDescription
+        voice.onStatusUpdate = { [weak self] snap in
+            DispatchQueue.main.async { [weak self] in
+                self?.applyVoiceSnapshot(snap)
+            }
+        }
+        voice.onStopGoalRequested = { [weak self] raw in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.isRunning {
+                    self.stopGoal()
+                    self.lastOutcomeSucceeded = false
+                    self.lastOutcomeMessage = "Stopped by voice (\"\(raw)\")."
+                }
+            }
+        }
+        voice.onAgentGoalDispatched = { [weak self] spokenGoal, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let trimmed = spokenGoal.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { return }
+                if self.isRunning {
+                    self.goalText = trimmed
+                    self.voiceLastReaction = "Drafted for next run: \(trimmed)"
+                } else {
+                    self.goalText = trimmed
+                    self.runGoal()
+                }
+            }
+        }
+        // Background pre-warm so the very first mic click / hotkey starts in ~1-5 ms!
+        Task(priority: .utility) { [weak voice] in
+            _ = try? await voice?.warmup(locale: "en_US")
+        }
+    }
+
+    private func applyVoiceSnapshot(_ snap: VoiceStatusSnapshot) {
+        // Push high-frequency meter updates into isolated VoiceMeterState (zero main-HUD invalidation)
+        if abs(voiceMeter.audioLevel - snap.audioLevel) >= 0.015
+            || (snap.audioLevel == 0.0 && voiceMeter.audioLevel != 0.0)
+        {
+            voiceMeter.audioLevel = snap.audioLevel
+        }
+        if voiceMeter.speechActive != snap.speechActive {
+            voiceMeter.speechActive = snap.speechActive
+        }
+
+        // Only mutate @Published properties on FreefallViewModel when values actually changed!
+        let listeningChanged = (voiceListening != snap.listening)
+        if listeningChanged { voiceListening = snap.listening }
+        if voiceWarmedUp != snap.warmedUp { voiceWarmedUp = snap.warmedUp }
+        if voiceBackendLabel != snap.backend { voiceBackendLabel = snap.backend }
+        if voiceMode != snap.mode { voiceMode = snap.mode }
+        if voiceConfirmedText != snap.confirmedText { voiceConfirmedText = snap.confirmedText }
+        if voiceVolatileText != snap.volatileText { voiceVolatileText = snap.volatileText }
+        if voiceLastFinalText != snap.lastFinalText { voiceLastFinalText = snap.lastFinalText }
+        if microphoneGranted != snap.microphoneGranted { microphoneGranted = snap.microphoneGranted }
+
+        let newIntentSummary: String
+        let newIntentTier: VoiceIntentTier
+        if let intent = snap.activeIntent, intent.kind != .none {
+            newIntentSummary = intent.summary
+            newIntentTier = intent.tier
+        } else {
+            newIntentSummary = ""
+            newIntentTier = .none
+        }
+        if voiceIntentSummary != newIntentSummary { voiceIntentSummary = newIntentSummary }
+        if voiceIntentTier != newIntentTier { voiceIntentTier = newIntentTier }
+        if voiceLastReaction != snap.lastReactionMessage { voiceLastReaction = snap.lastReactionMessage }
+
+        // Build crisp human-readable latency badge (only when real speech latency was recorded)
+        var parts: [String] = []
+        if let fp = snap.lastLatency.speechOnsetToFirstPartialMs {
+            parts.append("\(Int(fp.rounded()))ms 1st")
+        }
+        if let fin = snap.lastLatency.speechEndToFinalMs {
+            parts.append("\(Int(fin.rounded()))ms fin")
+        } else if let rd = snap.lastLatency.reactionDispatchMs {
+            parts.append("\(String(format: "%.1f", rd))ms act")
+        }
+        let newBadge = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        if voiceLatencyBadge != newBadge { voiceLatencyBadge = newBadge }
+
+        if let err = snap.error, !err.isEmpty {
+            if lastReportedVoiceError != err {
+                lastReportedVoiceError = err
+                lastOutcomeSucceeded = false
+                lastOutcomeMessage = err
+            }
+        } else if lastReportedVoiceError != nil {
+            lastReportedVoiceError = nil
+        }
+
+        if listeningChanged {
+            onStatusChanged?()
+        }
+    }
+
+    func toggleVoiceListening() {
+        Task {
+            if voiceListening {
+                await stopVoiceListening(finalize: false)
+            } else {
+                await startVoiceListening(continuous: true)
+            }
+        }
+    }
+
+    func setVoiceMode(_ mode: VoiceListenMode) {
+        if voiceMode != mode {
+            voiceMode = mode
+        }
+        if let voice = embeddedEngine?.voiceEngine, voiceListening {
+            let snap = voice.setMode(mode)
+            applyVoiceSnapshot(snap)
+        }
+    }
+
+    func startVoiceListening(continuous: Bool = true) async {
+        // Yield focus back to the user's active workspace app if Freefall happened to be frontmost,
+        // so Direct Dictate, `type`, `undo`, and `click <button>` target the user's app instead of our HUD!
+        onRestoreExternalFocusForVoice?()
+        if embeddedEngine == nil || !daemonRunning {
+            await startDaemon()
+        }
+        guard let voice = embeddedEngine?.voiceEngine else { return }
+        let opts = VoiceStartOptions(
+            mode: voiceMode,
+            locale: "en_US",
+            autoEndpointMs: 700,
+            partialReact: true,
+            continuous: continuous,
+            spokenFeedback: voiceSpokenFeedback,
+            speculativeFirstPartial: true
+        )
+        do {
+            let snap = try await voice.start(options: opts)
+            applyVoiceSnapshot(snap)
+        } catch {
+            lastOutcomeSucceeded = false
+            lastOutcomeMessage = error.localizedDescription
+            microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            if !microphoneGranted,
+                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            {
+                NSWorkspace.shared.open(url)
+            }
+            onStatusChanged?()
+        }
+    }
+
+    func stopVoiceListening(finalize: Bool = false) async {
+        guard let voice = embeddedEngine?.voiceEngine else { return }
+        let snap = await voice.stop(finalize: finalize)
+        applyVoiceSnapshot(snap)
+    }
+
+    func warmupVoice() {
+        Task {
+            if !daemonRunning {
+                await startDaemon()
+            }
+            if let res = try? await embeddedEngine?.voiceEngine.warmup(locale: "en_US"),
+                let ms = res["warmupMs"] as? Double
+            {
+                voiceWarmedUp = true
+                lastOutcomeSucceeded = true
+                lastOutcomeMessage = "Voice Neural Engine warmed in \(Int(ms.rounded())) ms."
+                onStatusChanged?()
+            }
+        }
     }
 }

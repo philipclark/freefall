@@ -1,7 +1,7 @@
-import Foundation
 import AppKit
 import Carbon
 import CoreGraphics
+import Foundation
 import FreefallCore
 
 enum InputEngineError: Error, LocalizedError {
@@ -20,12 +20,15 @@ enum InputEngineError: Error, LocalizedError {
         switch self {
         case .outOfBounds(let m): return m
         case .heldInputConflict(let m): return m
-        case .interrupted(let m): return "Action interrupted: \(m). All held keys, modifiers, and mouse buttons were released."
-        case .operationCancelled(let m): return "Action cancelled: \(m) (only inputs owned by this operation were released)."
+        case .interrupted(let m):
+            return "Action interrupted: \(m). All held keys, modifiers, and mouse buttons were released."
+        case .operationCancelled(let m):
+            return "Action cancelled: \(m) (only inputs owned by this operation were released)."
         case .invalidKey(let m): return m
         case .invalidParams(let m): return m
         case .displayChanged(let m): return m
-        case .confirmationTimedOut: return "Interactive confirmation timed out without affirmative approval (fail-closed)."
+        case .confirmationTimedOut:
+            return "Interactive confirmation timed out without affirmative approval (fail-closed)."
         case .confirmationCancelled(let m): return "Interactive confirmation cancelled: \(m)."
         case .confirmationUnavailable(let m): return "Interactive confirmation failed closed: \(m)."
         }
@@ -142,7 +145,8 @@ final class DesktopInputEngine {
                 heldKeys: k,
                 heldModifiers: modSet.sorted(),
                 heldButtons: b,
-                pendingConfirmationId: g.pendingConfirmId
+                pendingConfirmationId: g.pendingConfirmId,
+                pendingConfirmationMessage: g.pendingConfirmMessage
             )
         }
     }
@@ -304,7 +308,8 @@ final class DesktopInputEngine {
     }
 
     private func updateHoldFlagLocked() {
-        let hasAny = !heldKeyOwners.isEmpty || !heldButtonOwners.isEmpty || transientDownKey != nil || transientDownButton != nil
+        let hasAny =
+            !heldKeyOwners.isEmpty || !heldButtonOwners.isEmpty || transientDownKey != nil || transientDownButton != nil
         inputGuard.setHasOutstandingHoldsLocked(hasAny)
     }
 
@@ -358,7 +363,9 @@ final class DesktopInputEngine {
         } else {
             let pt = FFPoint(x: x, y: y)
             guard mapper.isInsidePicture(pt) else {
-                throw InputEngineError.outOfBounds("Absolute mouse coordinates (\(x),\(y)) must be within [0, \(Int(mapper.pictureWidth))) x [0, \(Int(mapper.pictureHeight))).")
+                throw InputEngineError.outOfBounds(
+                    "Absolute mouse coordinates (\(x),\(y)) must be within [0, \(Int(mapper.pictureWidth))) x [0, \(Int(mapper.pictureHeight)))."
+                )
             }
             targetRaw = mapper.pictureToGlobal(pt)
         }
@@ -388,7 +395,10 @@ final class DesktopInputEngine {
                 } else {
                     evType = .mouseMoved; mouseBtn = .left
                 }
-                if let ev = CGEvent(mouseEventSource: eventSource, mouseType: evType, mouseCursorPosition: CGPoint(x: px, y: py), mouseButton: mouseBtn) {
+                if let ev = CGEvent(
+                    mouseEventSource: eventSource, mouseType: evType, mouseCursorPosition: CGPoint(x: px, y: py),
+                    mouseButton: mouseBtn)
+                {
                     ev.flags = currentCGFlagsLocked()
                     postRaw(ev)
                 }
@@ -420,13 +430,16 @@ final class DesktopInputEngine {
         try inputGuard.controlLock.withLock {
             try assertNoForeignHoldsLocked(for: reg.sessionId)
             if heldButtonOwners[button] != nil {
-                throw InputEngineError.heldInputConflict("Mouse button '\(button.rawValue)' is already held. Use release before clicking it.")
+                throw InputEngineError.heldInputConflict(
+                    "Mouse button '\(button.rawValue)' is already held. Use release before clicking it.")
             }
         }
 
         let clickGlobal: FFPoint
         if let x = x, let y = y {
-            let moved = try move(x: x, y: y, relative: false, speed: nil, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
+            let moved = try move(
+                x: x, y: y, relative: false, speed: nil, mapper: mapper, displayConfigGen: displayConfigGen,
+                registration: reg)
             clickGlobal = moved.global
         } else {
             clickGlobal = currentGlobalMouseLocation()
@@ -440,7 +453,9 @@ final class DesktopInputEngine {
             try assertDisplayConfigUnchanged(displayConfigGen)
             try inputGuard.controlLock.withLock {
                 try inputGuard.checkActiveLocked(registration: reg)
-                if let down = CGEvent(mouseEventSource: eventSource, mouseType: downType, mouseCursorPosition: cgLoc, mouseButton: cgBtn) {
+                if let down = CGEvent(
+                    mouseEventSource: eventSource, mouseType: downType, mouseCursorPosition: cgLoc, mouseButton: cgBtn)
+                {
                     down.setIntegerValueField(.mouseEventClickState, value: Int64(clickNum))
                     down.flags = currentCGFlagsLocked()
                     postRaw(down)
@@ -456,7 +471,9 @@ final class DesktopInputEngine {
             }
             inputGuard.controlLock.withLock {
                 if let cur = transientDownButton, cur.button == button && cur.owner == owner {
-                    if let up = CGEvent(mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: cgLoc, mouseButton: cgBtn) {
+                    if let up = CGEvent(
+                        mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: cgLoc, mouseButton: cgBtn
+                    ) {
                         up.setIntegerValueField(.mouseEventClickState, value: Int64(clickNum))
                         up.flags = currentCGFlagsLocked()
                         postRaw(up)
@@ -484,11 +501,15 @@ final class DesktopInputEngine {
             try inputGuard.checkActiveLocked(registration: reg)
             try assertNoForeignHoldsLocked(for: reg.sessionId)
             if heldButtonOwners[button] != nil {
-                throw InputEngineError.heldInputConflict("Mouse button '\(button.rawValue)' is already held. Use release first.")
+                throw InputEngineError.heldInputConflict(
+                    "Mouse button '\(button.rawValue)' is already held. Use release first.")
             }
             let loc = explicitGlobal ?? currentGlobalMouseLocation()
             let (downType, _, cgBtn) = mouseTypes(for: button)
-            if let down = CGEvent(mouseEventSource: eventSource, mouseType: downType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y), mouseButton: cgBtn) {
+            if let down = CGEvent(
+                mouseEventSource: eventSource, mouseType: downType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y),
+                mouseButton: cgBtn)
+            {
                 down.flags = currentCGFlagsLocked()
                 postRaw(down)
                 heldButtonOwners[button] = HoldOwner(sessionId: reg.sessionId, registrationId: reg.id)
@@ -510,7 +531,9 @@ final class DesktopInputEngine {
         let allPoints = [from] + waypoints + [to]
         for pt in allPoints {
             guard mapper.isInsidePicture(pt) else {
-                throw InputEngineError.outOfBounds("Drag coordinate (\(pt.x),\(pt.y)) is outside picture bounds [0, \(Int(mapper.pictureWidth))) x [0, \(Int(mapper.pictureHeight))).")
+                throw InputEngineError.outOfBounds(
+                    "Drag coordinate (\(pt.x),\(pt.y)) is outside picture bounds [0, \(Int(mapper.pictureWidth))) x [0, \(Int(mapper.pictureHeight)))."
+                )
             }
         }
         try inputGuard.controlLock.withLock {
@@ -519,17 +542,26 @@ final class DesktopInputEngine {
             // emits drag events for the wrong higher-priority held button (#6).
             if !heldButtonOwners.isEmpty {
                 let held = heldButtonOwners.keys.map(\.rawValue).sorted().joined(separator: ", ")
-                throw InputEngineError.heldInputConflict("Cannot start '\(button.rawValue)' drag while mouse button(s) [\(held)] are already held. Call release before dragging.")
+                throw InputEngineError.heldInputConflict(
+                    "Cannot start '\(button.rawValue)' drag while mouse button(s) [\(held)] are already held. Call release before dragging."
+                )
             }
         }
-        let startMoved = try move(x: from.x, y: from.y, relative: false, speed: .fast, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
-        try holdMouse(button: button, atGlobal: startMoved.global, displayConfigGen: displayConfigGen, registration: reg)
+        let startMoved = try move(
+            x: from.x, y: from.y, relative: false, speed: .fast, mapper: mapper, displayConfigGen: displayConfigGen,
+            registration: reg)
+        try holdMouse(
+            button: button, atGlobal: startMoved.global, displayConfigGen: displayConfigGen, registration: reg)
         defer { releaseMouse(button: button) }
         try inputGuard.cancellableSleep(milliseconds: 40, registration: reg)
         for wp in waypoints {
-            _ = try move(x: wp.x, y: wp.y, relative: false, speed: .balanced, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
+            _ = try move(
+                x: wp.x, y: wp.y, relative: false, speed: .balanced, mapper: mapper, displayConfigGen: displayConfigGen,
+                registration: reg)
         }
-        _ = try move(x: to.x, y: to.y, relative: false, speed: .balanced, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
+        _ = try move(
+            x: to.x, y: to.y, relative: false, speed: .balanced, mapper: mapper, displayConfigGen: displayConfigGen,
+            registration: reg)
         try inputGuard.cancellableSleep(milliseconds: 30, registration: reg)
         try inputGuard.checkActive(registration: reg)
     }
@@ -544,7 +576,10 @@ final class DesktopInputEngine {
         try inputGuard.controlLock.withLock {
             try inputGuard.checkActiveLocked(registration: reg)
             try assertNoForeignHoldsLocked(for: reg.sessionId)
-            if let ev = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) {
+            if let ev = CGEvent(
+                scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
+                wheel2: Int32(dx), wheel3: 0)
+            {
                 ev.flags = currentCGFlagsLocked()
                 postRaw(ev)
             }
@@ -559,7 +594,9 @@ final class DesktopInputEngine {
             try inputGuard.checkActiveLocked(registration: reg)
             try assertNoForeignHoldsLocked(for: reg.sessionId)
             if heldKeyOwners[chord.keyCode] != nil {
-                throw InputEngineError.heldInputConflict("Key '\(KeyMap.canonicalKeyName(for: chord.keyCode))' is already held. Use release before pressing it.")
+                throw InputEngineError.heldInputConflict(
+                    "Key '\(KeyMap.canonicalKeyName(for: chord.keyCode))' is already held. Use release before pressing it."
+                )
             }
             let flags = currentCGFlagsLocked(extra: chord.modifiers)
             if let down = CGEvent(keyboardEventSource: eventSource, virtualKey: chord.keyCode, keyDown: true) {
@@ -595,7 +632,9 @@ final class DesktopInputEngine {
             try inputGuard.checkActiveLocked(registration: reg)
             try assertNoForeignHoldsLocked(for: reg.sessionId)
             if heldKeyOwners[chord.keyCode] != nil {
-                throw InputEngineError.heldInputConflict("Key '\(KeyMap.canonicalKeyName(for: chord.keyCode))' is already held. Use release before tapping it.")
+                throw InputEngineError.heldInputConflict(
+                    "Key '\(KeyMap.canonicalKeyName(for: chord.keyCode))' is already held. Use release before tapping it."
+                )
             }
             var mods = chord.modifiers
             if let m = ModifierKey.parse(chord.keyName) { mods.insert(m) }
@@ -609,13 +648,18 @@ final class DesktopInputEngine {
         }
     }
 
-    func typeText(_ text: String, registration reg: OperationRegistration) throws {
+    func typeText(
+        _ text: String,
+        registration reg: OperationRegistration,
+        beforeTypeCheck: (() throws -> Void)? = nil
+    ) throws {
         try inputGuard.controlLock.withLock {
             try inputGuard.checkActiveLocked(registration: reg)
             if !heldKeyOwners.isEmpty {
                 throw InputEngineError.heldInputConflict("Use release before text when any keys or modifiers are held.")
             }
         }
+        try beforeTypeCheck?()
 
         let delayMs = currentSettings().textEventMilliseconds
         let scalars = Array(text.unicodeScalars)
@@ -662,7 +706,8 @@ final class DesktopInputEngine {
         try inputGuard.controlLock.withLock {
             try inputGuard.checkActiveLocked(registration: reg)
             if !heldKeyOwners.isEmpty || !heldButtonOwners.isEmpty {
-                throw InputEngineError.heldInputConflict("Use release before a symbolic hotkey when keys or mouse buttons are held.")
+                throw InputEngineError.heldInputConflict(
+                    "Use release before a symbolic hotkey when keys or mouse buttons are held.")
             }
         }
 
@@ -670,7 +715,8 @@ final class DesktopInputEngine {
         case .configured(let chord):
             try press(chord: chord, registration: reg)
         case .disabled:
-            throw InputEngineError.invalidKey("Symbolic hotkey '\(name.rawValue)' is explicitly disabled in macOS System Settings.")
+            throw InputEngineError.invalidKey(
+                "Symbolic hotkey '\(name.rawValue)' is explicitly disabled in macOS System Settings.")
         case .missing:
             if let def = name.defaultChord {
                 try press(chord: def, registration: reg)
@@ -682,17 +728,19 @@ final class DesktopInputEngine {
 
     private func readUserSymbolicHotKey(id: Int) -> SymbolicHotKeyLookup {
         guard let defaults = UserDefaults(suiteName: "com.apple.symbolichotkeys"),
-              let dict = defaults.dictionary(forKey: "AppleSymbolicHotKeys"),
-              let entry = dict[String(id)] as? [String: Any] else {
+            let dict = defaults.dictionary(forKey: "AppleSymbolicHotKeys"),
+            let entry = dict[String(id)] as? [String: Any]
+        else {
             return .missing
         }
         if let enabled = entry["enabled"] as? Bool, !enabled {
             return .disabled
         }
         guard let value = entry["value"] as? [String: Any],
-              let params = value["parameters"] as? [Int],
-              params.count >= 3,
-              params[1] >= 0 && params[1] <= Int(UInt16.max) else {
+            let params = value["parameters"] as? [Int],
+            params.count >= 3,
+            params[1] >= 0 && params[1] <= Int(UInt16.max)
+        else {
             return .missing
         }
         let keyCode = UInt16(params[1])
@@ -713,7 +761,10 @@ final class DesktopInputEngine {
             guard heldButtonOwners.removeValue(forKey: button) != nil else { return }
             let loc = currentGlobalMouseLocation()
             let (_, upType, cgBtn) = mouseTypes(for: button)
-            if let up = CGEvent(mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y), mouseButton: cgBtn) {
+            if let up = CGEvent(
+                mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y),
+                mouseButton: cgBtn)
+            {
                 postRaw(up)
             }
             updateHoldFlagLocked()
@@ -875,7 +926,10 @@ final class DesktopInputEngine {
     private func postUpEventsLocked(buttons: [MouseButtonKind], keys: [UInt16], loc: FFPoint) {
         for btn in buttons {
             let (_, upType, cgBtn) = mouseTypes(for: btn)
-            if let up = CGEvent(mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y), mouseButton: cgBtn) {
+            if let up = CGEvent(
+                mouseEventSource: eventSource, mouseType: upType, mouseCursorPosition: CGPoint(x: loc.x, y: loc.y),
+                mouseButton: cgBtn)
+            {
                 postRaw(up)
             }
         }
@@ -893,37 +947,44 @@ final class DesktopInputEngine {
         mapper: CoordinateMapper,
         displayId: UInt32,
         displayConfigGen: UInt64,
-        registration reg: OperationRegistration
+        registration reg: OperationRegistration,
+        beforeTypeCheck: (() throws -> Void)? = nil
     ) throws -> Int {
         var executed = 0
         for cmd in commands {
             try inputGuard.checkActive(registration: reg)
             switch cmd {
-            case let .move(x, y, rel, speed):
-                _ = try move(x: x, y: y, relative: rel, speed: speed, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
-            case let .click(button, count, x, y):
-                try click(button: button, count: count, x: x, y: y, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
-            case let .drag(from, to, waypoints, button):
-                try drag(from: from, to: to, waypoints: waypoints, button: button, mapper: mapper, displayConfigGen: displayConfigGen, registration: reg)
-            case let .scroll(dy, dx):
+            case .move(let x, let y, let rel, let speed):
+                _ = try move(
+                    x: x, y: y, relative: rel, speed: speed, mapper: mapper, displayConfigGen: displayConfigGen,
+                    registration: reg)
+            case .click(let button, let count, let x, let y):
+                try click(
+                    button: button, count: count, x: x, y: y, mapper: mapper, displayConfigGen: displayConfigGen,
+                    registration: reg)
+            case .drag(let from, let to, let waypoints, let button):
+                try drag(
+                    from: from, to: to, waypoints: waypoints, button: button, mapper: mapper,
+                    displayConfigGen: displayConfigGen, registration: reg)
+            case .scroll(let dy, let dx):
                 try scroll(dy: dy, dx: dx, displayConfigGen: displayConfigGen, registration: reg)
-            case let .press(chord):
+            case .press(let chord):
                 try press(chord: chord, registration: reg)
-            case let .holdKey(chord):
+            case .holdKey(let chord):
                 try holdKey(chord: chord, registration: reg)
-            case let .holdMouse(button):
+            case .holdMouse(let button):
                 try holdMouse(button: button, displayConfigGen: displayConfigGen, registration: reg)
             case .release:
                 releaseSession(reg.sessionId)
-            case let .text(str):
-                try typeText(str, registration: reg)
-            case let .hotkey(hk):
+            case .text(let str):
+                try typeText(str, registration: reg, beforeTypeCheck: beforeTypeCheck)
+            case .hotkey(let hk):
                 try triggerSymbolicHotKey(hk, registration: reg)
-            case let .sleep(ms):
+            case .sleep(let ms):
                 if ms > 0 {
                     try inputGuard.cancellableSleep(milliseconds: ms, registration: reg)
                 }
-            case let .confirm(ms, x, y):
+            case .confirm(let ms, let x, let y):
                 try assertDisplayConfigUnchanged(displayConfigGen)
                 try inputGuard.controlLock.withLock {
                     if !heldKeyOwners.isEmpty || !heldButtonOwners.isEmpty {
@@ -937,20 +998,24 @@ final class DesktopInputEngine {
                     throw InputEngineError.outOfBounds("Confirm coordinate (\(x),\(y)) must be within picture bounds.")
                 }
                 guard let overlay = overlayManager else {
-                    throw InputEngineError.confirmationUnavailable("Overlay manager unavailable to present confirmation prompt.")
+                    throw InputEngineError.confirmationUnavailable(
+                        "Overlay manager unavailable to present confirmation prompt.")
                 }
                 let confirmId = "\(DrawingOverlayManager.reservedConfirmationPrefix)\(UUID().uuidString.prefix(8))"
                 let promptText = "Confirm [\(confirmId)]: approve via confirm_respond or press Esc"
                 // Synchronously render clamped native-point confirmation UI AND verify unclamped CGContext draw receipt (#18)
-                guard overlay.presentConfirmation(
-                    confirmId: confirmId,
-                    displayId: displayId,
-                    targetPoint: pt,
-                    pictureWidth: mapper.pictureWidth,
-                    pictureHeight: mapper.pictureHeight,
-                    text: promptText
-                ) else {
-                    throw InputEngineError.confirmationUnavailable("Confirmation overlay failed verified rendering on display \(displayId).")
+                guard
+                    overlay.presentConfirmation(
+                        confirmId: confirmId,
+                        displayId: displayId,
+                        targetPoint: pt,
+                        pictureWidth: mapper.pictureWidth,
+                        pictureHeight: mapper.pictureHeight,
+                        text: promptText
+                    )
+                else {
+                    throw InputEngineError.confirmationUnavailable(
+                        "Confirmation overlay failed verified rendering on display \(displayId).")
                 }
                 defer {
                     overlay.dismissConfirmation(confirmId: confirmId, syncRender: true)
@@ -961,8 +1026,8 @@ final class DesktopInputEngine {
                     displayId: displayId,
                     timeoutMs: ms,
                     verifyPresentation: {
-                        overlay.isConfirmationPresented(confirmId: confirmId, displayId: displayId) &&
-                        ScreenCaptureEngine.currentDisplayConfigGeneration() == displayConfigGen
+                        overlay.isConfirmationPresented(confirmId: confirmId, displayId: displayId)
+                            && ScreenCaptureEngine.currentDisplayConfigGeneration() == displayConfigGen
                     }
                 )
                 switch outcome {
@@ -978,16 +1043,18 @@ final class DesktopInputEngine {
                     _ = inputGuard.respondConfirmation(id: activeId, approve: false)
                     overlayManager?.dismissConfirmation(confirmId: activeId, syncRender: false)
                 }
-            case var .draw(annotation):
+            case .draw(var annotation):
                 if annotation.id.hasPrefix(DrawingOverlayManager.reservedConfirmationPrefix) {
-                    throw InputEngineError.invalidParams("Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts.")
+                    throw InputEngineError.invalidParams(
+                        "Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts."
+                    )
                 }
                 annotation.displayId = displayId
                 annotation.pictureWidth = mapper.pictureWidth
                 annotation.pictureHeight = mapper.pictureHeight
                 try annotation.validate()
                 try overlayManager?.upsert(annotation: annotation)
-            case let .clearAnnotations(id):
+            case .clearAnnotations(let id):
                 try overlayManager?.clear(id: id)
             }
             executed += 1

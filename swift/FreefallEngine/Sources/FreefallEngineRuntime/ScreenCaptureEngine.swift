@@ -1,13 +1,13 @@
-import Foundation
 import AppKit
 import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
+import Foundation
+import FreefallCore
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
-import FreefallCore
 
 struct DisplayInfo: Codable {
     let displayId: UInt32
@@ -138,7 +138,9 @@ private final class SharedStartupBox: @unchecked Sendable {
             try await withCheckedThrowingContinuation { cont in
                 let resolved: Result<LiveStreamSession, Error>? = lock.withLock {
                     if let res = completed { return res }
-                    if Task.isCancelled { return .failure(InputEngineError.operationCancelled("Operation was cancelled")) }
+                    if Task.isCancelled {
+                        return .failure(InputEngineError.operationCancelled("Operation was cancelled"))
+                    }
                     waiters[waiterId] = cont
                     return nil
                 }
@@ -211,7 +213,9 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
                 minUsableCaptureHostSeconds = floorTime
             }
             if let l = latest {
-                if l.sequence < minUsableSequence || (l.captureHostSeconds ?? -Double.infinity) < minUsableCaptureHostSeconds {
+                if l.sequence < minUsableSequence
+                    || (l.captureHostSeconds ?? -Double.infinity) < minUsableCaptureHostSeconds
+                {
                     latest = nil
                 }
             }
@@ -288,7 +292,10 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
             lastAccessTime = now
             if isStopped { return (true, nil) }
             if let snap = latest,
-               isSnapshotUsableLocked(snap, minSequence: minSequence, minCaptureHostSeconds: minCaptureHostSeconds, maxAgeSeconds: maxAgeSeconds, now: now) {
+                isSnapshotUsableLocked(
+                    snap, minSequence: minSequence, minCaptureHostSeconds: minCaptureHostSeconds,
+                    maxAgeSeconds: maxAgeSeconds, now: now)
+            {
                 return (true, snap)
             }
             return (false, nil)
@@ -323,16 +330,20 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
                     let checkNow = currentHostSeconds()
                     if isStopped || Task.isCancelled { return (true, nil) }
                     if let snap = latest,
-                       isSnapshotUsableLocked(snap, minSequence: minSequence, minCaptureHostSeconds: minCaptureHostSeconds, maxAgeSeconds: maxAgeSeconds, now: checkNow) {
+                        isSnapshotUsableLocked(
+                            snap, minSequence: minSequence, minCaptureHostSeconds: minCaptureHostSeconds,
+                            maxAgeSeconds: maxAgeSeconds, now: checkNow)
+                    {
                         return (true, snap)
                     }
-                    waiters.append(FrameWaiter(
-                        id: waiterId,
-                        minSeq: minSequence,
-                        minCaptureHostSeconds: minCaptureHostSeconds,
-                        maxAgeSeconds: maxAgeSeconds,
-                        cont: cont
-                    ))
+                    waiters.append(
+                        FrameWaiter(
+                            id: waiterId,
+                            minSeq: minSequence,
+                            minCaptureHostSeconds: minCaptureHostSeconds,
+                            maxAgeSeconds: maxAgeSeconds,
+                            cont: cont
+                        ))
                     return (false, nil)
                 }
                 if registration.resolved {
@@ -356,11 +367,14 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sampleBuffer.isValid else { return }
 
-        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let first = attachments.first,
-              let statusRaw = first[.status] as? Int,
-              let status = SCFrameStatus(rawValue: statusRaw),
-              status == .complete else {
+        guard
+            let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]],
+            let first = attachments.first,
+            let statusRaw = first[.status] as? Int,
+            let status = SCFrameStatus(rawValue: statusRaw),
+            status == .complete
+        else {
             return
         }
 
@@ -372,9 +386,9 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
         if pts.isValid && pts.isNumeric {
             let ptsSec = CMTimeGetSeconds(pts)
             // Strict PTS bounds: reject stale (>60s old) AND future (>50ms ahead) timestamps (#17)
-            if ptsSec.isFinite && ptsSec > 0 &&
-               ptsSec <= nowHost + Self.maxFutureSkewSeconds &&
-               (nowHost - ptsSec) <= Self.maxPastWindowSeconds {
+            if ptsSec.isFinite && ptsSec > 0 && ptsSec <= nowHost + Self.maxFutureSkewSeconds
+                && (nowHost - ptsSec) <= Self.maxPastWindowSeconds
+            {
                 verifiedCaptureTime = min(nowHost, ptsSec)
             } else {
                 verifiedCaptureTime = nil
@@ -390,8 +404,9 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
             // Never overwrite a valid cached frame with an unverified timestamp, a pre-fallback
             // timestamp, OR an older capture time (#15, #17)!
             if let ts = verifiedCaptureTime,
-               seq >= minUsableSequence,
-               ts >= minUsableCaptureHostSeconds {
+                seq >= minUsableSequence,
+                ts >= minUsableCaptureHostSeconds
+            {
                 let prevTs = latest?.captureHostSeconds ?? -Double.infinity
                 if ts >= prevTs {
                     latest = snap
@@ -400,7 +415,10 @@ private final class LiveStreamSession: NSObject, SCStreamOutput, SCStreamDelegat
             var ready: [CheckedContinuation<FrameSnapshot?, Never>] = []
             var remaining: [FrameWaiter] = []
             for w in waiters {
-                if isSnapshotUsableLocked(snap, minSequence: w.minSeq, minCaptureHostSeconds: w.minCaptureHostSeconds, maxAgeSeconds: w.maxAgeSeconds, now: nowHost) {
+                if isSnapshotUsableLocked(
+                    snap, minSequence: w.minSeq, minCaptureHostSeconds: w.minCaptureHostSeconds,
+                    maxAgeSeconds: w.maxAgeSeconds, now: nowHost)
+                {
                     ready.append(w.cont)
                 } else {
                     remaining.append(w)
@@ -441,9 +459,14 @@ private actor StreamCoordinator {
         active = nil
         if let cur = inFlight {
             cur.task.cancel()
-            cur.box.complete(.failure(NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                NSLocalizedDescriptionKey: "ScreenCaptureKit stream configuration changed during startup; retry capture."
-            ])))
+            cur.box.complete(
+                .failure(
+                    NSError(
+                        domain: "FreefallCapture", code: 409,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "ScreenCaptureKit stream configuration changed during startup; retry capture."
+                        ])))
         }
         inFlight = nil
         old?.stop()
@@ -455,7 +478,9 @@ private actor StreamCoordinator {
         }
     }
 
-    func recordFallbackBoundary(sequence fallbackSeq: UInt64, captureHostSeconds fallbackHost: Double, for displayId: UInt32) {
+    func recordFallbackBoundary(
+        sequence fallbackSeq: UInt64, captureHostSeconds fallbackHost: Double, for displayId: UInt32
+    ) {
         let floorSeq = fallbackSeq &+ 1
         if floorSeq > (minUsableSequenceByDisplay[displayId] ?? 0) {
             minUsableSequenceByDisplay[displayId] = floorSeq
@@ -487,9 +512,12 @@ private actor StreamCoordinator {
         }
         guard gen == generation, !session.stopped else {
             session.stop()
-            throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                NSLocalizedDescriptionKey: "ScreenCaptureKit stream configuration changed during startup; retry capture."
-            ])
+            throw NSError(
+                domain: "FreefallCapture", code: 409,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "ScreenCaptureKit stream configuration changed during startup; retry capture."
+                ])
         }
         let floorSeq = minUsableSequenceByDisplay[session.key.displayId] ?? 0
         let floorTime = minUsableCaptureTimeByDisplay[session.key.displayId] ?? 0
@@ -511,12 +539,18 @@ private actor StreamCoordinator {
         guard let cur = inFlight, cur.gen == gen else { return }
         inFlight = nil
         cur.task.cancel()
-        box.complete(.failure(NSError(domain: "FreefallCapture", code: 409, userInfo: [
-            NSLocalizedDescriptionKey: "ScreenCaptureKit stream startup timed out after \(Int(Self.startupTimeoutSeconds))s; retry capture."
-        ])))
+        box.complete(
+            .failure(
+                NSError(
+                    domain: "FreefallCapture", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "ScreenCaptureKit stream startup timed out after \(Int(Self.startupTimeoutSeconds))s; retry capture."
+                    ])))
     }
 
-    func getOrStart(key: StreamKey, isOverlayPresent: @escaping @Sendable () -> Bool) async throws -> LiveStreamSession {
+    func getOrStart(key: StreamKey, isOverlayPresent: @escaping @Sendable () -> Bool) async throws -> LiveStreamSession
+    {
         for _ in 0..<4 {
             if Task.isCancelled {
                 throw InputEngineError.operationCancelled("Operation was cancelled")
@@ -539,8 +573,9 @@ private actor StreamCoordinator {
                     let session = try await cur.box.awaitResult()
                     let overlayAfter = isOverlayPresent()
                     if generation == joinedGen,
-                       active === session,
-                       isCompatible(session, key: key, overlayPresent: overlayAfter) {
+                        active === session,
+                        isCompatible(session, key: key, overlayPresent: overlayAfter)
+                    {
                         return session
                     }
                     continue
@@ -562,9 +597,13 @@ private actor StreamCoordinator {
             active = nil
             if let prevInFlight = inFlight {
                 prevInFlight.task.cancel()
-                prevInFlight.box.complete(.failure(NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "ScreenCaptureKit stream startup superseded; retry capture."
-                ])))
+                prevInFlight.box.complete(
+                    .failure(
+                        NSError(
+                            domain: "FreefallCapture", code: 409,
+                            userInfo: [
+                                NSLocalizedDescriptionKey: "ScreenCaptureKit stream startup superseded; retry capture."
+                            ])))
             }
             inFlight = nil
             oldActive?.stop()
@@ -578,21 +617,29 @@ private actor StreamCoordinator {
                     let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
                     try Task.checkCancellation()
                     guard let scDisplay = content.displays.first(where: { $0.displayID == key.displayId }) else {
-                        throw NSError(domain: "FreefallCapture", code: 404, userInfo: [
-                            NSLocalizedDescriptionKey: "Display \(key.displayId) was not found in ScreenCaptureKit shareable content."
-                        ])
+                        throw NSError(
+                            domain: "FreefallCapture", code: 404,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "Display \(key.displayId) was not found in ScreenCaptureKit shareable content."
+                            ])
                     }
                     let myPID = ProcessInfo.processInfo.processIdentifier
-                    let excludedApps: [SCRunningApplication] = key.excludeOverlay
+                    let excludedApps: [SCRunningApplication] =
+                        key.excludeOverlay
                         ? content.applications.filter { $0.processID == myPID }
                         : []
                     // Fail closed if exclusion was requested while overlays are active and our process cannot be excluded (#16)
                     if key.excludeOverlay && isOverlayPresent() && excludedApps.isEmpty {
-                        throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                            NSLocalizedDescriptionKey: "Cannot guarantee overlay exclusion because Freefall process was not present in ScreenCaptureKit application list while overlays are active."
-                        ])
+                        throw NSError(
+                            domain: "FreefallCapture", code: 409,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "Cannot guarantee overlay exclusion because Freefall process was not present in ScreenCaptureKit application list while overlays are active."
+                            ])
                     }
-                    let filter = SCContentFilter(display: scDisplay, excludingApplications: excludedApps, exceptingWindows: [])
+                    let filter = SCContentFilter(
+                        display: scDisplay, excludingApplications: excludedApps, exceptingWindows: [])
 
                     let session = LiveStreamSession(
                         key: key,
@@ -607,7 +654,9 @@ private actor StreamCoordinator {
                     try await session.start(filter: filter)
                     guard let coord = self else {
                         session.stop()
-                        throw NSError(domain: "FreefallCapture", code: 409, userInfo: [NSLocalizedDescriptionKey: "StreamCoordinator deallocated"])
+                        throw NSError(
+                            domain: "FreefallCapture", code: 409,
+                            userInfo: [NSLocalizedDescriptionKey: "StreamCoordinator deallocated"])
                     }
                     let finalized = try await coord.finalizeStartup(gen: myGen, session: session)
                     box.complete(.success(finalized))
@@ -619,23 +668,28 @@ private actor StreamCoordinator {
 
             inFlight = (key: key, gen: myGen, task: task, box: box)
             // Bounded startup deadline so a hung SCShareableContent / startCapture cannot wedge callers indefinitely (#13)
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.startupTimeoutSeconds) { [weak self] in
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.startupTimeoutSeconds) {
+                [weak self] in
                 Task { await self?.timeoutInFlight(gen: myGen, box: box) }
             }
 
             let session = try await box.awaitResult()
             let overlayAfter = isOverlayPresent()
             if generation == myGen,
-               active === session,
-               isCompatible(session, key: key, overlayPresent: overlayAfter) {
+                active === session,
+                isCompatible(session, key: key, overlayPresent: overlayAfter)
+            {
                 return session
             }
             // If overlay appeared mid-startup while `excludedOwnProcess == false`, loop and rebuild filter
             continue
         }
-        throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-            NSLocalizedDescriptionKey: "ScreenCaptureKit stream configuration kept changing or could not guarantee requested overlay exclusion."
-        ])
+        throw NSError(
+            domain: "FreefallCapture", code: 409,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "ScreenCaptureKit stream configuration kept changing or could not guarantee requested overlay exclusion."
+            ])
     }
 
     private func ensureReaperRunning() {
@@ -712,15 +766,18 @@ final class ScreenCaptureEngine {
     /// Atomically returns a display list and the EXACT configuration generation under which it was enumerated (#7, #14).
     /// Validates EVERY attempt (including the final attempt) and throws a retryable 409 error if display topology
     /// keeps changing instead of returning an inconsistent `(displays, generation)` snapshot!
-    static func listDisplaysWithGeneration(forceRefresh: Bool = false) throws -> (displays: [DisplayInfo], generation: UInt64) {
+    static func listDisplaysWithGeneration(forceRefresh: Bool = false) throws -> (
+        displays: [DisplayInfo], generation: UInt64
+    ) {
         for _ in 0..<5 {
             let now = CFAbsoluteTimeGetCurrent()
             let snapshot: (cached: [DisplayInfo]?, gen: UInt64) = cacheLock.withLock {
                 let gen = _displayConfigGeneration
                 if !forceRefresh,
-                   !cachedDisplays.isEmpty,
-                   cachedDisplaysGen == gen,
-                   (now - cachedDisplaysAt) < 2.0 {
+                    !cachedDisplays.isEmpty,
+                    cachedDisplaysGen == gen,
+                    (now - cachedDisplaysAt) < 2.0
+                {
                     return (cachedDisplays, gen)
                 }
                 return (nil, gen)
@@ -745,9 +802,12 @@ final class ScreenCaptureEngine {
                 return (enumerated, startGen)
             }
         }
-        throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-            NSLocalizedDescriptionKey: "Display configuration changed continuously during enumeration; retry request."
-        ])
+        throw NSError(
+            domain: "FreefallCapture", code: 409,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Display configuration changed continuously during enumeration; retry request."
+            ])
     }
 
     static func listDisplays(forceRefresh: Bool = false) throws -> [DisplayInfo] {
@@ -768,7 +828,8 @@ final class ScreenCaptureEngine {
             if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
                 let vf = screen.visibleFrame
                 let topY = mainHeight - (vf.origin.y + vf.size.height)
-                visibleByID[num.uint32Value] = FFRect(x: vf.origin.x, y: topY, width: vf.size.width, height: vf.size.height)
+                visibleByID[num.uint32Value] = FFRect(
+                    x: vf.origin.x, y: topY, width: vf.size.width, height: vf.size.height)
             }
         }
 
@@ -793,7 +854,8 @@ final class ScreenCaptureEngine {
     }
 
     static func listWindows(onScreenOnly: Bool = true) -> [WindowInfo] {
-        let options: CGWindowListOption = onScreenOnly
+        let options: CGWindowListOption =
+            onScreenOnly
             ? [.optionOnScreenOnly, .excludeDesktopElements]
             : [.excludeDesktopElements]
         guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
@@ -801,7 +863,8 @@ final class ScreenCaptureEngine {
         }
         return list.compactMap { dict -> WindowInfo? in
             guard let id = dict[kCGWindowNumber as String] as? UInt32,
-                  let pid = dict[kCGWindowOwnerPID as String] as? Int32 else { return nil }
+                let pid = dict[kCGWindowOwnerPID as String] as? Int32
+            else { return nil }
             let owner = dict[kCGWindowOwnerName as String] as? String ?? ""
             let name = dict[kCGWindowName as String] as? String ?? ""
             let layer = dict[kCGWindowLayer as String] as? Int32 ?? 0
@@ -822,29 +885,37 @@ final class ScreenCaptureEngine {
         }
     }
 
-    static func resolveDisplayAndMapper(displayId: UInt32?, maxWidth: Int?) throws -> (DisplayInfo, CoordinateMapper, UInt64) {
+    static func resolveDisplayAndMapper(displayId: UInt32?, maxWidth: Int?) throws -> (
+        DisplayInfo, CoordinateMapper, UInt64
+    ) {
         let (displays, configGen) = try listDisplaysWithGeneration()
         let chosen: DisplayInfo
         if let explicit = displayId {
             guard let match = displays.first(where: { $0.displayId == explicit }) else {
                 let available = displays.map { String($0.displayId) }.joined(separator: ", ")
-                throw NSError(domain: "FreefallCapture", code: 404, userInfo: [
-                    NSLocalizedDescriptionKey: "Display \(explicit) not found. Active displays: [\(available)]."
-                ])
+                throw NSError(
+                    domain: "FreefallCapture", code: 404,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Display \(explicit) not found. Active displays: [\(available)]."
+                    ])
             }
             chosen = match
         } else if let main = displays.first(where: { $0.isMain }) ?? displays.first {
             chosen = main
         } else {
-            throw NSError(domain: "FreefallCapture", code: 404, userInfo: [
-                NSLocalizedDescriptionKey: "No active displays available."
-            ])
+            throw NSError(
+                domain: "FreefallCapture", code: 404,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "No active displays available."
+                ])
         }
 
-        if let maxW = maxWidth, (maxW < 64 || maxW > 8192) {
-            throw NSError(domain: "FreefallCapture", code: 400, userInfo: [
-                NSLocalizedDescriptionKey: "maxWidth must be between 64 and 8192."
-            ])
+        if let maxW = maxWidth, maxW < 64 || maxW > 8192 {
+            throw NSError(
+                domain: "FreefallCapture", code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "maxWidth must be between 64 and 8192."
+                ])
         }
 
         var picW = chosen.bounds.width
@@ -878,17 +949,24 @@ final class ScreenCaptureEngine {
         preFileWriteAuthorize: (() throws -> Void)? = nil
     ) async throws -> CaptureResult {
         guard quality.isFinite && quality >= 0.1 && quality <= 1.0 else {
-            throw NSError(domain: "FreefallCapture", code: 400, userInfo: [NSLocalizedDescriptionKey: "quality must be between 0.1 and 1.0."])
+            throw NSError(
+                domain: "FreefallCapture", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "quality must be between 0.1 and 1.0."])
         }
         let fmt = format.lowercased()
         guard fmt == "jpeg" || fmt == "png" else {
-            throw NSError(domain: "FreefallCapture", code: 400, userInfo: [NSLocalizedDescriptionKey: "format must be 'jpeg' or 'png'."])
+            throw NSError(
+                domain: "FreefallCapture", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "format must be 'jpeg' or 'png'."])
         }
         let curSeq = coordinator.sequenceSource.current()
         if minFrameSequence > 9_007_199_254_740_991 || minFrameSequence > curSeq &+ 1 {
-            throw NSError(domain: "FreefallCapture", code: 400, userInfo: [
-                NSLocalizedDescriptionKey: "minFrameSequence (\(minFrameSequence)) exceeds current frame sequence horizon (\(curSeq + 1))."
-            ])
+            throw NSError(
+                domain: "FreefallCapture", code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "minFrameSequence (\(minFrameSequence)) exceeds current frame sequence horizon (\(curSeq + 1))."
+                ])
         }
 
         let requestStartHost = currentHostSeconds()
@@ -899,18 +977,26 @@ final class ScreenCaptureEngine {
         let effectiveCrop: FFRect?
         if let r = region {
             guard r.isFinite && r.width > 0 && r.height > 0 else {
-                throw NSError(domain: "FreefallCapture", code: 400, userInfo: [NSLocalizedDescriptionKey: "Region requires finite positive width and height."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 400,
+                    userInfo: [NSLocalizedDescriptionKey: "Region requires finite positive width and height."])
             }
             let fullRect = FFRect(x: 0, y: 0, width: Double(fullW), height: Double(fullH))
             guard let clipped = r.intersected(with: fullRect) else {
-                throw NSError(domain: "FreefallCapture", code: 400, userInfo: [NSLocalizedDescriptionKey: "Region does not intersect the \(fullW)x\(fullH) display picture."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 400,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Region does not intersect the \(fullW)x\(fullH) display picture."
+                    ])
             }
             let ix = floor(clipped.x)
             let iy = floor(clipped.y)
             let iw = floor(clipped.maxX) - ix
             let ih = floor(clipped.maxY) - iy
             guard iw >= 1 && ih >= 1 else {
-                throw NSError(domain: "FreefallCapture", code: 400, userInfo: [NSLocalizedDescriptionKey: "Region is empty after pixel alignment."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 400,
+                    userInfo: [NSLocalizedDescriptionKey: "Region is empty after pixel alignment."])
             }
             effectiveCrop = FFRect(x: ix, y: iy, width: iw, height: ih)
         } else {
@@ -936,7 +1022,8 @@ final class ScreenCaptureEngine {
         try checkNotCancelled()
         let session = try await coordinator.getOrStart(key: key, isOverlayPresent: isOverlayPresent)
         try checkNotCancelled()
-        let neededSeq = requireFresh
+        let neededSeq =
+            requireFresh
             ? max(minFrameSequence, coordinator.sequenceSource.current() + 1)
             : minFrameSequence
         let minCaptureHost = requireFresh ? requestStartHost : 0.0
@@ -985,16 +1072,24 @@ final class ScreenCaptureEngine {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             try checkNotCancelled()
             guard let scDisplay = content.displays.first(where: { $0.displayID == display.displayId }) else {
-                throw NSError(domain: "FreefallCapture", code: 404, userInfo: [NSLocalizedDescriptionKey: "Display \(display.displayId) unavailable in ScreenCaptureKit."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 404,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Display \(display.displayId) unavailable in ScreenCaptureKit."
+                    ])
             }
             let myPID = ProcessInfo.processInfo.processIdentifier
-            let excludedApps: [SCRunningApplication] = excludeOverlay
+            let excludedApps: [SCRunningApplication] =
+                excludeOverlay
                 ? content.applications.filter { $0.processID == myPID }
                 : []
             if excludeOverlay && isOverlayPresent() && excludedApps.isEmpty {
-                throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Cannot guarantee overlay exclusion on fallback capture while overlay windows are active."
-                ])
+                throw NSError(
+                    domain: "FreefallCapture", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Cannot guarantee overlay exclusion on fallback capture while overlay windows are active."
+                    ])
             }
             actuallyExcluded = excludeOverlay && !excludedApps.isEmpty
             let filter = SCContentFilter(display: scDisplay, excludingApplications: excludedApps, exceptingWindows: [])
@@ -1009,14 +1104,19 @@ final class ScreenCaptureEngine {
             try checkNotCancelled()
             // Post-capture check: if overlay appeared during fallback without our process excluded, fail closed!
             if excludeOverlay && isOverlayPresent() && excludedApps.isEmpty {
-                throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Overlay became active during fallback capture without process exclusion; retry capture."
-                ])
+                throw NSError(
+                    domain: "FreefallCapture", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Overlay became active during fallback capture without process exclusion; retry capture."
+                    ])
             }
             if let crop = effectiveCrop {
                 let cgRect = CGRect(x: crop.x, y: crop.y, width: crop.width, height: crop.height)
                 guard let cropped = cgImage.cropping(to: cgRect) else {
-                    throw NSError(domain: "FreefallCapture", code: 500, userInfo: [NSLocalizedDescriptionKey: "Failed to crop captured image to requested region."])
+                    throw NSError(
+                        domain: "FreefallCapture", code: 500,
+                        userInfo: [NSLocalizedDescriptionKey: "Failed to crop captured image to requested region."])
                 }
                 cgImage = cropped
             }
@@ -1027,16 +1127,19 @@ final class ScreenCaptureEngine {
             usedLive = false
             // Strictly monotonic global sequence (never jumped by caller input!) + per-display capture timestamp boundary (#14, #15)
             frameSeq = coordinator.sequenceSource.next()
-            await coordinator.recordFallbackBoundary(sequence: frameSeq, captureHostSeconds: fallbackCompletedHost, for: display.displayId)
+            await coordinator.recordFallbackBoundary(
+                sequence: frameSeq, captureHostSeconds: fallbackCompletedHost, for: display.displayId)
             frameAgeMs = max(0, (currentHostSeconds() - tStart) * 1000.0)
         }
 
         try checkNotCancelled()
         // Verify display topology did not change mid-capture (#14)
         guard currentDisplayConfigGeneration() == displayConfigGen else {
-            throw NSError(domain: "FreefallCapture", code: 409, userInfo: [
-                NSLocalizedDescriptionKey: "Display configuration changed during capture; retry capture."
-            ])
+            throw NSError(
+                domain: "FreefallCapture", code: 409,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Display configuration changed during capture; retry capture."
+                ])
         }
 
         let globalMouse = CGEvent(source: nil)?.location ?? .zero
@@ -1065,9 +1168,12 @@ final class ScreenCaptureEngine {
                 fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
                 guard fd >= 0 else {
                     let err = errno
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [
-                        NSLocalizedDescriptionKey: "Failed to create private temporary screenshot file: \(String(cString: strerror(err)))"
-                    ])
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain, code: Int(err),
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Failed to create private temporary screenshot file: \(String(cString: strerror(err)))"
+                        ])
                 }
                 _ = Darwin.fchmod(fd, S_IRUSR | S_IWUSR)
                 try encodedData.withUnsafeBytes { raw in
@@ -1078,14 +1184,19 @@ final class ScreenCaptureEngine {
                         if n < 0 {
                             if errno == EINTR { continue }
                             let err = errno
-                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [
-                                NSLocalizedDescriptionKey: "Failed to write screenshot data: \(String(cString: strerror(err)))"
-                            ])
+                            throw NSError(
+                                domain: NSPOSIXErrorDomain, code: Int(err),
+                                userInfo: [
+                                    NSLocalizedDescriptionKey:
+                                        "Failed to write screenshot data: \(String(cString: strerror(err)))"
+                                ])
                         }
                         if n == 0 {
-                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [
-                                NSLocalizedDescriptionKey: "Short write while saving screenshot."
-                            ])
+                            throw NSError(
+                                domain: NSPOSIXErrorDomain, code: Int(EIO),
+                                userInfo: [
+                                    NSLocalizedDescriptionKey: "Short write while saving screenshot."
+                                ])
                         }
                         written += n
                     }
@@ -1093,17 +1204,23 @@ final class ScreenCaptureEngine {
                 if Darwin.close(fd) != 0 {
                     let err = errno
                     fd = -1
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [
-                        NSLocalizedDescriptionKey: "Failed to close temporary screenshot file: \(String(cString: strerror(err)))"
-                    ])
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain, code: Int(err),
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Failed to close temporary screenshot file: \(String(cString: strerror(err)))"
+                        ])
                 }
                 fd = -1
                 try checkNotCancelled()
                 if Darwin.rename(tempURL.path, url.path) != 0 {
                     let err = errno
-                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(err), userInfo: [
-                        NSLocalizedDescriptionKey: "Failed to publish captured image to \(url.path): \(String(cString: strerror(err)))"
-                    ])
+                    throw NSError(
+                        domain: NSPOSIXErrorDomain, code: Int(err),
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Failed to publish captured image to \(url.path): \(String(cString: strerror(err)))"
+                        ])
                 }
                 savedPath = url.path
             } catch {
@@ -1142,7 +1259,9 @@ final class ScreenCaptureEngine {
     private static func encodeCIImage(_ ciImage: CIImage, format: String, quality: Double) throws -> Data {
         if format == "png" {
             guard let d = ciContext.pngRepresentation(of: ciImage, format: .RGBA8, colorSpace: srgbSpace) else {
-                throw NSError(domain: "FreefallCapture", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode PNG frame."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to encode PNG frame."])
             }
             return d
         } else {
@@ -1150,7 +1269,9 @@ final class ScreenCaptureEngine {
                 kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality
             ]
             guard let d = ciContext.jpegRepresentation(of: ciImage, colorSpace: srgbSpace, options: opts) else {
-                throw NSError(domain: "FreefallCapture", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to encode JPEG frame."])
+                throw NSError(
+                    domain: "FreefallCapture", code: 3,
+                    userInfo: [NSLocalizedDescriptionKey: "Failed to encode JPEG frame."])
             }
             return d
         }
@@ -1160,14 +1281,18 @@ final class ScreenCaptureEngine {
         let uti = format == "png" ? UTType.png.identifier as CFString : UTType.jpeg.identifier as CFString
         let mut = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(mut, uti, 1, nil) else {
-            throw NSError(domain: "FreefallCapture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to initialize image encoder."])
+            throw NSError(
+                domain: "FreefallCapture", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to initialize image encoder."])
         }
-        let props: CFDictionary = format == "jpeg"
+        let props: CFDictionary =
+            format == "jpeg"
             ? ([kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
             : ([:] as CFDictionary)
         CGImageDestinationAddImage(dest, cgImage, props)
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "FreefallCapture", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to finalize image."])
+            throw NSError(
+                domain: "FreefallCapture", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to finalize image."])
         }
         return mut as Data
     }

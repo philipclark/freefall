@@ -165,7 +165,9 @@ public enum SkydiveCommandParser {
                     i += 1
                     lineEnd = i
                 }
-                while lineEnd > lineStart && (buf[lineEnd - 1] == 0x20 || buf[lineEnd - 1] == 0x09 || buf[lineEnd - 1] == 0x0D) {
+                while lineEnd > lineStart
+                    && (buf[lineEnd - 1] == 0x20 || buf[lineEnd - 1] == 0x09 || buf[lineEnd - 1] == 0x0D)
+                {
                     lineEnd -= 1
                 }
 
@@ -188,9 +190,9 @@ public enum SkydiveCommandParser {
                         cur.append(b)
                         escaped = false
                         hasToken = true
-                    } else if b == 0x5C && inQuotes { // '\'
+                    } else if b == 0x5C && inQuotes {  // '\'
                         escaped = true
-                    } else if b == 0x22 { // '"'
+                    } else if b == 0x22 {  // '"'
                         inQuotes = !inQuotes
                         hasToken = true
                     } else if (b == 0x20 || b == 0x09) && !inQuotes {
@@ -229,7 +231,9 @@ public enum SkydiveCommandParser {
 
                 if tokens.count == 1 && asciiEqualsLower(tokens[0], "cancel_confirmation") {
                     matchedCancel = true
-                } else if tokens.count == 2 && asciiEqualsLower(tokens[0], "confirm") && asciiEqualsLower(tokens[1], "cancel") {
+                } else if tokens.count == 2 && asciiEqualsLower(tokens[0], "confirm")
+                    && asciiEqualsLower(tokens[1], "cancel")
+                {
                     matchedCancel = true
                 } else {
                     return false
@@ -335,9 +339,14 @@ public enum SkydiveCommandParser {
                 return .cancelConfirmation
             }
             guard args.count == 2,
-                  let ms = Int(args[0]), ms > 0, ms <= maxConfirmMs,
-                  let (pt, isRel) = parsePointToken(args[1]), !isRel else {
-                throw DSLParseError(line: lineNumber, message: "Use confirm MILLISECONDS X,Y with duration in 1...\(maxConfirmMs) ms and absolute picture coordinates.")
+                let ms = Int(args[0]), ms > 0, ms <= maxConfirmMs,
+                let (pt, isRel) = parsePointToken(args[1]), !isRel
+            else {
+                throw DSLParseError(
+                    line: lineNumber,
+                    message:
+                        "Use confirm MILLISECONDS X,Y with duration in 1...\(maxConfirmMs) ms and absolute picture coordinates."
+                )
             }
             return .confirm(milliseconds: ms, x: pt.x, y: pt.y)
         case "cancel_confirmation":
@@ -361,7 +370,8 @@ public enum SkydiveCommandParser {
             return try parsePlatter(args, lineNumber: lineNumber)
         case "clear_annotations", "clear":
             guard args.count <= 1 else {
-                throw DSLParseError(line: lineNumber, message: "Use clear_annotations [ID] with at most one annotation ID.")
+                throw DSLParseError(
+                    line: lineNumber, message: "Use clear_annotations [ID] with at most one annotation ID.")
             }
             if let id = args.first {
                 guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -393,7 +403,8 @@ public enum SkydiveCommandParser {
             }
         }
         guard args.count == 1 else {
-            throw DSLParseError(line: lineNumber, message: "Use hold KEY, hold key KEY, or hold [mouse] left|right|middle.")
+            throw DSLParseError(
+                line: lineNumber, message: "Use hold KEY, hold key KEY, or hold [mouse] left|right|middle.")
         }
         if let btn = MouseButtonKind(rawValue: args[0].lowercased()) {
             return .holdMouse(button: btn)
@@ -406,14 +417,16 @@ public enum SkydiveCommandParser {
 
     private static func parseMove(_ args: [String], lineNumber: Int) throws -> SkydiveDSLCommand {
         guard args.count == 1 || args.count == 2,
-              let first = args.first,
-              let (pt, rel) = parsePointToken(first) else {
+            let first = args.first,
+            let (pt, rel) = parsePointToken(first)
+        else {
             throw DSLParseError(line: lineNumber, message: "Use move X,Y [SPEED] with two finite coordinates.")
         }
         var speed: CursorSpeed? = nil
         if args.count == 2 {
             guard let s = CursorSpeed(rawValue: args[1].lowercased()) else {
-                throw DSLParseError(line: lineNumber, message: "Invalid speed '\(args[1])'. Expected deliberate, balanced, or fast.")
+                throw DSLParseError(
+                    line: lineNumber, message: "Invalid speed '\(args[1])'. Expected deliberate, balanced, or fast.")
             }
             speed = s
         }
@@ -461,7 +474,8 @@ public enum SkydiveCommandParser {
             } else if let (p, rel) = parsePointToken(arg), !rel {
                 pts.append(p)
             } else {
-                throw DSLParseError(line: lineNumber, message: "Invalid drag token '\(arg)'. Use drag X1,Y1 [WX,WY ...] X2,Y2.")
+                throw DSLParseError(
+                    line: lineNumber, message: "Invalid drag token '\(arg)'. Use drag X1,Y1 [WX,WY ...] X2,Y2.")
             }
         }
         guard pts.count >= 2 else {
@@ -479,15 +493,23 @@ public enum SkydiveCommandParser {
         }
         let range = -maxScrollPixels...maxScrollPixels
         let parts = args[0].split(separator: ",", omittingEmptySubsequences: false)
-        guard (parts.count == 1 || parts.count == 2),
-              let dy = Int(parts[0]),
-              range.contains(dy) else {
-            throw DSLParseError(line: lineNumber, message: "Use scroll DY or scroll DY,DX with integer pixels in -\(maxScrollPixels)...\(maxScrollPixels).")
+        guard parts.count == 1 || parts.count == 2,
+            let dy = Int(parts[0]),
+            range.contains(dy)
+        else {
+            throw DSLParseError(
+                line: lineNumber,
+                message:
+                    "Use scroll DY or scroll DY,DX with integer pixels in -\(maxScrollPixels)...\(maxScrollPixels).")
         }
         let dx: Int
         if parts.count == 2 {
             guard let parsedDx = Int(parts[1]), range.contains(parsedDx) else {
-                throw DSLParseError(line: lineNumber, message: "Use scroll DY or scroll DY,DX with integer pixels in -\(maxScrollPixels)...\(maxScrollPixels).")
+                throw DSLParseError(
+                    line: lineNumber,
+                    message:
+                        "Use scroll DY or scroll DY,DX with integer pixels in -\(maxScrollPixels)...\(maxScrollPixels)."
+                )
             }
             dx = parsedDx
         } else {
@@ -508,7 +530,9 @@ public enum SkydiveCommandParser {
 
     private static func parseBoxLike(kind: DrawingKind, args: [String], lineNumber: Int) throws -> SkydiveDSLCommand {
         guard let first = args.first, let vals = parseNumberTuple(first, count: 4) else {
-            throw DSLParseError(line: lineNumber, message: "Use \(kind.rawValue) X1,Y1,X2,Y2 [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME].")
+            throw DSLParseError(
+                line: lineNumber,
+                message: "Use \(kind.rawValue) X1,Y1,X2,Y2 [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME].")
         }
         let opts = try parseStyleOptions(Array(args.dropFirst()), lineNumber: lineNumber)
         let stroke = opts.stroke ?? (kind == .fill ? nil : (opts.color ?? .accentBlue))
@@ -533,13 +557,17 @@ public enum SkydiveCommandParser {
             p2 = FFPoint(x: vals[2], y: vals[3])
             rest = Array(args.dropFirst())
         } else if args.count >= 2,
-                  let (a, relA) = parsePointToken(args[0]), !relA,
-                  let (b, relB) = parsePointToken(args[1]), !relB {
+            let (a, relA) = parsePointToken(args[0]), !relA,
+            let (b, relB) = parsePointToken(args[1]), !relB
+        {
             p1 = a
             p2 = b
             rest = Array(args.dropFirst(2))
         } else {
-            throw DSLParseError(line: lineNumber, message: "Use \(kind.rawValue) X1,Y1,X2,Y2 (or X1,Y1 X2,Y2) [COLOR] [stroke COLOR] [width N] [id NAME].")
+            throw DSLParseError(
+                line: lineNumber,
+                message: "Use \(kind.rawValue) X1,Y1,X2,Y2 (or X1,Y1 X2,Y2) [COLOR] [stroke COLOR] [width N] [id NAME]."
+            )
         }
         let opts = try parseStyleOptions(rest, lineNumber: lineNumber)
         let ann = OverlayAnnotation(
@@ -554,7 +582,9 @@ public enum SkydiveCommandParser {
 
     private static func parseCircle(_ args: [String], lineNumber: Int) throws -> SkydiveDSLCommand {
         guard let first = args.first, let vals = parseNumberTuple(first, count: 3) else {
-            throw DSLParseError(line: lineNumber, message: "Use circle CX,CY,R [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME].")
+            throw DSLParseError(
+                line: lineNumber, message: "Use circle CX,CY,R [COLOR] [fill COLOR] [stroke COLOR] [width N] [id NAME]."
+            )
         }
         let opts = try parseStyleOptions(Array(args.dropFirst()), lineNumber: lineNumber)
         let ann = OverlayAnnotation(
@@ -571,7 +601,8 @@ public enum SkydiveCommandParser {
 
     private static func parseArc(_ args: [String], lineNumber: Int) throws -> SkydiveDSLCommand {
         guard let first = args.first, let vals = parseNumberTuple(first, count: 5) else {
-            throw DSLParseError(line: lineNumber, message: "Use arc CX,CY,R,START,END [COLOR] [stroke COLOR] [width N] [id NAME].")
+            throw DSLParseError(
+                line: lineNumber, message: "Use arc CX,CY,R,START,END [COLOR] [stroke COLOR] [width N] [id NAME].")
         }
         let opts = try parseStyleOptions(Array(args.dropFirst()), lineNumber: lineNumber)
         let ann = OverlayAnnotation(
@@ -637,7 +668,10 @@ public enum SkydiveCommandParser {
 
     private static func parsePlatter(_ args: [String], lineNumber: Int) throws -> SkydiveDSLCommand {
         guard let first = args.first, let vals = parseNumberTuple(first, count: 4) else {
-            throw DSLParseError(line: lineNumber, message: "platter X1,Y1,X2,Y2 [tint COLOR] [radius N] [id NAME]; nonempty corners, radius is nonnegative.")
+            throw DSLParseError(
+                line: lineNumber,
+                message:
+                    "platter X1,Y1,X2,Y2 [tint COLOR] [radius N] [id NAME]; nonempty corners, radius is nonnegative.")
         }
         let opts = try parseStyleOptions(Array(args.dropFirst()), lineNumber: lineNumber)
         let ann = OverlayAnnotation(
@@ -654,7 +688,9 @@ public enum SkydiveCommandParser {
     private static func parseLabel(_ line: String, lineNumber: Int) throws -> SkydiveDSLCommand {
         // Locate ':' delimiter outside double-quoted strings
         guard let colonIdx = findUnquotedColon(in: line) else {
-            throw DSLParseError(line: lineNumber, message: "label X,Y [COLOR] [style STYLE | size N] [font \"NAME\"] [emphasized] [id NAME] : TEXT")
+            throw DSLParseError(
+                line: lineNumber,
+                message: "label X,Y [COLOR] [style STYLE | size N] [font \"NAME\"] [emphasized] [id NAME] : TEXT")
         }
         let header = String(line[..<colonIdx]).trimmingCharacters(in: .whitespaces)
         let text = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
@@ -762,7 +798,10 @@ public enum SkydiveCommandParser {
                 opts.size = s; i += 2
             case "style":
                 guard i + 1 < tokens.count,
-                      let st = LabelTextStyle.allCases.first(where: { $0.rawValue.lowercased() == tokens[i + 1].lowercased() }) else {
+                    let st = LabelTextStyle.allCases.first(where: {
+                        $0.rawValue.lowercased() == tokens[i + 1].lowercased()
+                    })
+                else {
                     throw DSLParseError(line: lineNumber, message: "Invalid label text style.")
                 }
                 opts.textStyle = st; i += 2
@@ -813,7 +852,7 @@ public enum SkydiveCommandParser {
 
     private static func tokenize(_ line: String, lineNumber: Int) throws -> [String] {
         // Fast path when no quotes or escapes are present
-        if !line.utf8.contains(0x22) { // '"'
+        if !line.utf8.contains(0x22) {  // '"'
             return line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         }
         var result: [String] = []

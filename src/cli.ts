@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { EngineClient, computeScriptTimeoutMs } from "./engineClient.js";
+import { APP_BUILD, APP_VERSION, APP_VERSION_STRING } from "./version.js";
 
 function usage(): void {
   console.log(`freefall — Homegrown Skydive macOS desktop runtime for your own AI agents
@@ -19,12 +21,15 @@ Usage:
   freefall draw "<drawing command>"         Draw an annotation on the desktop overlay (drawing-only!)
   freefall clear [id]                       Clear one or all desktop overlay annotations
   freefall windows                          List on-screen macOS windows
+  freefall voice <listen|start|stop|status|warmup|interpret|speak> [--mode live_react|dictate|transcribe_only]
+                                            Live ultra-fast on-device Voice-to-Text & instant voice reaction
   freefall route "<step>" [--phase ...] [--failures N] [--needs-vision] [--destructive]
                                             Classify step into fast vs frontier model tier
-  freefall run "<goal>" [--backend auto|cli|api] [--fast-model M] [--frontier-model M] [--max-steps N] [--no-plan] [--verify-finish]
+  freefall run "<goal>" [--backend auto|cli|api] [--fast-model M] [--frontier-model M] [--frontier-only] [--effort low|medium|high] [--no-auto-observe] [--max-duration-ms 600000] [--max-steps N] [--no-plan] [--verify-finish]
                                             Run tiered fast/frontier desktop agent loop (subscription CLI or API)
   freefall eval [--simulate | --live --tasks file.json] [--backend auto|cli|api] [--out-html report.html] [--out-json report.json]
                                             Run A/B benchmark comparing frontier-only vs tiered vs tiered+verify
+  freefall version [--json]                 Print application version and build counter (--version / -v)
 `);
 }
 
@@ -138,6 +143,15 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === "version" || cmd === "-v" || cmd === "--version") {
+    if (args.includes("--json")) {
+      console.log(JSON.stringify({ name: "freefall", version: APP_VERSION, build: APP_BUILD }));
+    } else {
+      console.log(`freefall v${APP_VERSION_STRING}`);
+    }
+    return;
+  }
+
   const client = new EngineClient();
 
   if (cmd === "mcp") {
@@ -234,10 +248,12 @@ async function main(): Promise<void> {
         const appName = getFlag(args, "--app");
         const diffOnly = args.includes("--diff");
         const sessionKey = getFlag(args, "--session") ?? "cli-default";
-        const res = await client.call<{ appName: string; revision: number; elementCount: number; textPresentation: string }>(
-          "ax.snapshot",
-          { appName, diffOnly, sessionKey }
-        );
+        const res = await client.call<{
+          appName: string;
+          revision: number;
+          elementCount: number;
+          textPresentation: string;
+        }>("ax.snapshot", { appName, diffOnly, sessionKey });
         console.log(`# ${res.appName} (rev ${res.revision}, ${res.elementCount} elements)`);
         console.log(res.textPresentation);
         break;
@@ -295,7 +311,10 @@ async function main(): Promise<void> {
 
       case "clear": {
         const id = args[1];
-        const res = await client.call("overlay.clear", id !== undefined ? { id, syncRender: true } : { syncRender: true });
+        const res = await client.call(
+          "overlay.clear",
+          id !== undefined ? { id, syncRender: true } : { syncRender: true }
+        );
         console.log(JSON.stringify(res, null, 2));
         break;
       }
@@ -303,6 +322,123 @@ async function main(): Promise<void> {
       case "windows": {
         const res = await client.call("screen.list_windows", { onScreenOnly: true });
         console.log(JSON.stringify(res, null, 2));
+        break;
+      }
+
+      case "voice": {
+        const sub = args[1] ?? "status";
+        const mode = getFlag(args, "--mode") ?? "live_react";
+        const locale = getFlag(args, "--locale") ?? "en_US";
+        const spokenFeedback = args.includes("--spoken-feedback");
+        if (sub === "warmup") {
+          const res = await client.call("voice.warmup", { locale });
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "start") {
+          const res = await client.call("voice.start", {
+            mode,
+            locale,
+            spokenFeedback,
+            continuous: !args.includes("--once")
+          });
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "stop") {
+          const res = await client.call("voice.stop", {});
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "status") {
+          const res = await client.call("voice.status", {});
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "interpret") {
+          const textParts: string[] = [];
+          for (let i = 2; i < args.length; i++) {
+            if (args[i] === "--mode" || args[i] === "--locale") {
+              i += 1;
+              continue;
+            }
+            textParts.push(args[i]);
+          }
+          const transcript = textParts.join(" ").trim();
+          if (!transcript) {
+            throw new Error('Provide transcript text, e.g.: freefall voice interpret "scroll down"');
+          }
+          const res = await client.call("voice.interpret", { transcript, mode, isFinal: true });
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "speak") {
+          const text = args.slice(2).join(" ").trim();
+          if (!text) throw new Error('Provide text to speak, e.g.: freefall voice speak "Ready"');
+          const res = await client.call("voice.speak", { text });
+          console.log(JSON.stringify(res, null, 2));
+        } else if (sub === "listen") {
+          await client.call("voice.warmup", { locale });
+          const started = await client.call<{ backend: string; lastLatency?: { startToListeningMs?: number } }>(
+            "voice.start",
+            {
+              mode,
+              locale,
+              spokenFeedback,
+              continuous: true
+            }
+          );
+          console.error(
+            `[Freefall Voice] Listening (${mode}) via ${started.backend} — started in ${started.lastLatency?.startToListeningMs ?? 0} ms. Speak now (Ctrl+C to stop)...`
+          );
+          let seq = 0;
+          let running = true;
+          const stopListener = () => {
+            running = false;
+          };
+          process.on("SIGINT", stopListener);
+          process.on("SIGTERM", stopListener);
+          try {
+            while (running) {
+              const polled = await client.call<{
+                latestSeq: number;
+                events: Array<{
+                  seq: number;
+                  kind: string;
+                  fullText: string;
+                  isFinal: boolean;
+                  intent?: { kind: string; tier: string; summary: string };
+                  reactionExecuted?: boolean;
+                  reactionMessage?: string;
+                  latency?: {
+                    speechOnsetToFirstPartialMs?: number;
+                    speechEndToFinalMs?: number;
+                    interpretMs?: number;
+                    endToReactionMs?: number;
+                  };
+                }>;
+              }>("voice.poll", { sinceSeq: seq, limit: 64 });
+              seq = polled.latestSeq;
+              for (const ev of polled.events) {
+                if (ev.kind === "partial_transcript" || ev.kind === "final_transcript") {
+                  const tag = ev.isFinal ? "FINAL" : "LIVE ";
+                  const intentStr = ev.intent ? ` -> [${ev.intent.tier}] ${ev.intent.summary}` : "";
+                  const latParts: string[] = [];
+                  if (ev.latency?.speechOnsetToFirstPartialMs !== undefined)
+                    latParts.push(`1st=${ev.latency.speechOnsetToFirstPartialMs}ms`);
+                  if (ev.isFinal && ev.latency?.speechEndToFinalMs !== undefined)
+                    latParts.push(`fin=${ev.latency.speechEndToFinalMs}ms`);
+                  if (ev.latency?.interpretMs !== undefined) latParts.push(`parse=${ev.latency.interpretMs}ms`);
+                  const latStr = latParts.length ? ` (${latParts.join(", ")})` : "";
+                  console.log(`[${tag}] "${ev.fullText}"${intentStr}${latStr}`);
+                } else if (ev.kind === "reaction_executed" || ev.kind === "agent_goal_ready") {
+                  console.log(`  ⚡ ${ev.reactionMessage ?? ev.intent?.summary ?? "Reacted"}`);
+                } else if (ev.kind === "error") {
+                  console.error(`  [ERROR] ${ev.reactionMessage ?? "Voice error"}`);
+                }
+              }
+              await new Promise((r) => setTimeout(r, 35));
+            }
+          } finally {
+            process.off("SIGINT", stopListener);
+            process.off("SIGTERM", stopListener);
+            await client.call("voice.stop", {}).catch(() => {});
+          }
+        } else {
+          throw new Error(
+            `Unknown voice subcommand '${sub}'. Expected listen, start, stop, status, warmup, interpret, or speak.`
+          );
+        }
         break;
       }
 
@@ -331,14 +467,17 @@ async function main(): Promise<void> {
           throw new Error(`Invalid --phase '${phaseRaw}'. Expected plan, execute, recover, or verify.`);
         }
         const consecutiveFailures = failuresRaw !== undefined ? Number(failuresRaw) : undefined;
-        if (consecutiveFailures !== undefined && (!Number.isSafeInteger(consecutiveFailures) || consecutiveFailures < 0)) {
+        if (
+          consecutiveFailures !== undefined &&
+          (!Number.isSafeInteger(consecutiveFailures) || consecutiveFailures < 0)
+        ) {
           throw new Error(`Invalid --failures '${failuresRaw}'. Must be a nonnegative integer.`);
         }
         const decision = classifyStep({
           instruction,
           phase,
           consecutiveFailures,
-          hasActivePlan: noPlan ? false : true,
+          hasActivePlan: !noPlan,
           requiresVisualGrounding: needsVision,
           isDestructive
         });
@@ -353,24 +492,54 @@ async function main(): Promise<void> {
           { TaskVFSStore },
           { FreefallMCPServer, MCP_TOOLS },
           { TieredAgentRunner, defaultRouterConfigFromEnv, hasHeldCommandKey },
-          { assertValidBackendConfig, createModelBackend, describeEffectiveTierModel, resolveEffectiveBackendLabel, resolveModelBackendMode }
+          {
+            assertValidBackendConfig,
+            createModelBackend,
+            describeEffectiveTierModel,
+            resolveEffectiveBackendLabel,
+            resolveModelBackendMode
+          }
         ] = await Promise.all([
           import("./taskStore.js"),
           import("./mcpServer.js"),
           import("./modelRouter.js"),
           import("./cliModelBackend.js")
         ]);
-        const valueFlags = new Set(["--backend", "--fast-model", "--frontier-model", "--fast-provider", "--frontier-provider", "--max-steps"]);
-        const boolFlags = new Set(["--no-plan", "--verify-finish", "--stream-events"]);
+        const valueFlags = new Set([
+          "--backend",
+          "--fast-model",
+          "--frontier-model",
+          "--fast-provider",
+          "--frontier-provider",
+          "--max-steps",
+          "--max-duration-ms",
+          "--effort",
+          "--trace-file"
+        ]);
+        const boolFlags = new Set([
+          "--no-plan",
+          "--verify-finish",
+          "--stream-events",
+          "--frontier-only",
+          "--auto-observe",
+          "--no-auto-observe",
+          "--allow-destructive"
+        ]);
         let backendRaw: string | undefined;
         let fastModel: string | undefined;
         let frontierModel: string | undefined;
         let fastProvider: string | undefined;
         let frontierProvider: string | undefined;
         let maxStepsRaw: string | undefined;
+        let maxDurationMsRaw: string | undefined;
+        let effortRaw: string | undefined;
+        let traceFileRaw: string | undefined;
         let noPlan = false;
         let verifyFinish = false;
         let streamEvents = false;
+        let frontierOnly = false;
+        let noAutoObserve = false;
+        let allowDestructive = false;
         let endOfFlags = false;
         const goalParts: string[] = [];
         for (let i = 1; i < args.length; i++) {
@@ -387,6 +556,10 @@ async function main(): Promise<void> {
             if (tok === "--no-plan") noPlan = true;
             if (tok === "--verify-finish") verifyFinish = true;
             if (tok === "--stream-events") streamEvents = true;
+            if (tok === "--frontier-only") frontierOnly = true;
+            if (tok === "--no-auto-observe") noAutoObserve = true;
+            if (tok === "--auto-observe") noAutoObserve = false;
+            if (tok === "--allow-destructive") allowDestructive = true;
             continue;
           }
           if (!endOfFlags && valueFlags.has(tok)) {
@@ -400,6 +573,9 @@ async function main(): Promise<void> {
             else if (tok === "--fast-provider") fastProvider = val;
             else if (tok === "--frontier-provider") frontierProvider = val;
             else if (tok === "--max-steps") maxStepsRaw = val;
+            else if (tok === "--max-duration-ms") maxDurationMsRaw = val;
+            else if (tok === "--effort") effortRaw = val;
+            else if (tok === "--trace-file") traceFileRaw = val;
             continue;
           }
           if (!endOfFlags && tok.startsWith("-")) {
@@ -409,7 +585,7 @@ async function main(): Promise<void> {
         }
         const goal = goalParts.join(" ").trim();
         if (!goal) {
-          throw new Error("Provide a desktop goal, e.g.: freefall run \"Open Calculator and compute 24*7\"");
+          throw new Error('Provide a desktop goal, e.g.: freefall run "Open Calculator and compute 24*7"');
         }
         const backendMode = resolveModelBackendMode(backendRaw, process.env);
         if (fastProvider !== undefined && fastProvider !== "anthropic" && fastProvider !== "openai") {
@@ -418,20 +594,46 @@ async function main(): Promise<void> {
         if (frontierProvider !== undefined && frontierProvider !== "anthropic" && frontierProvider !== "openai") {
           throw new Error(`Invalid --frontier-provider '${frontierProvider}'. Expected 'anthropic' or 'openai'.`);
         }
+        if (effortRaw !== undefined && effortRaw !== "low" && effortRaw !== "medium" && effortRaw !== "high") {
+          throw new Error(`Invalid --effort '${effortRaw}'. Expected 'low', 'medium', or 'high'.`);
+        }
+        const effectiveEffort =
+          (effortRaw as "low" | "medium" | "high" | undefined) ??
+          (process.env.FREEFALL_EFFORT?.trim().toLowerCase() as "low" | "medium" | "high" | undefined) ??
+          "low";
         const cfg = defaultRouterConfigFromEnv(process.env, {
           fastProvider: fastProvider as "anthropic" | "openai" | undefined,
           frontierProvider: frontierProvider as "anthropic" | "openai" | undefined,
           fastModel,
-          frontierModel
+          frontierModel,
+          effort:
+            effectiveEffort === "low" || effectiveEffort === "medium" || effectiveEffort === "high"
+              ? effectiveEffort
+              : "low"
         });
         if (maxStepsRaw !== undefined) {
           const ms = Number(maxStepsRaw);
-          if (!Number.isSafeInteger(ms) || ms < 1 || ms > 200) {
-            throw new Error(`Invalid --max-steps '${maxStepsRaw}'. Must be an integer between 1 and 200.`);
+          if (!Number.isSafeInteger(ms) || ms < 0) {
+            throw new Error(`Invalid --max-steps '${maxStepsRaw}'. Must be a non-negative integer (0 = unlimited).`);
           }
-          cfg.maxSteps = ms;
+          cfg.maxSteps = ms === 0 ? undefined : ms;
+        }
+        if (maxDurationMsRaw !== undefined) {
+          const dur = Number(maxDurationMsRaw);
+          if (!Number.isSafeInteger(dur) || dur < 0) {
+            throw new Error(
+              `Invalid --max-duration-ms '${maxDurationMsRaw}'. Must be a non-negative integer in milliseconds (0 = unlimited).`
+            );
+          }
+          cfg.maxDurationMs = dur;
         }
         cfg.verifyFinishWithFrontier = verifyFinish;
+        cfg.frontierOnly = frontierOnly;
+        cfg.autoObserveAfterAction = !noAutoObserve;
+        cfg.requireHumanApprovalForDestructive = !allowDestructive;
+        cfg.traceFilePath = traceFileRaw
+          ? path.resolve(traceFileRaw)
+          : path.join(os.homedir(), ".freefall", "last-run-trace.jsonl");
         assertValidBackendConfig(backendMode, cfg.fast, cfg.frontier);
         // Apply identical same-model & effective-Codex-model accounting in `freefall run` too (R25 #7)
         const runBackendLabel = resolveEffectiveBackendLabel(backendMode, cfg.fast, cfg.frontier);
@@ -450,30 +652,75 @@ async function main(): Promise<void> {
         };
         try {
           const mcp = new FreefallMCPServer(client, store);
-          emitStreamEvent({ type: "start", label: goal, maxSteps: cfg.maxSteps ?? 40 });
+          emitStreamEvent({
+            type: "start",
+            label: goal,
+            ...(cfg.maxSteps !== undefined ? { maxSteps: cfg.maxSteps } : {}),
+            ...(cfg.maxDurationMs !== undefined ? { maxDurationMs: cfg.maxDurationMs } : {})
+          });
+          let hudRingClearTimer: NodeJS.Timeout | undefined;
+          const showHudRing = (toolArgs: Record<string, unknown>, color = "cyan") => {
+            if (!streamEvents || typeof toolArgs.x !== "number" || typeof toolArgs.y !== "number") return;
+            if (hudRingClearTimer) {
+              clearTimeout(hudRingClearTimer);
+              hudRingClearTimer = undefined;
+            }
+            const drawParams: Record<string, unknown> = {
+              script: `circle ${Math.round(toolArgs.x)},${Math.round(toolArgs.y)},28 ${color} id ff-hud-ring`
+            };
+            if (typeof toolArgs.maxWidth === "number") drawParams.maxWidth = toolArgs.maxWidth;
+            if (typeof toolArgs.displayId === "number") drawParams.displayId = toolArgs.displayId;
+            client.call("overlay.draw_dsl", drawParams, 1000).catch(() => {});
+            hudRingClearTimer = setTimeout(() => {
+              hudRingClearTimer = undefined;
+              client.call("overlay.clear", { id: "ff-hud-ring" }, 1000).catch(() => {});
+            }, 1600);
+            hudRingClearTimer.unref();
+          };
           const runner = new TieredAgentRunner({
             config: cfg,
             backend,
-            tools: MCP_TOOLS.filter((t) => t.name !== "route_step"),
+            // Never expose `confirm_respond` to the autonomous model loop — only the human HUD can approve/deny!
+            tools: MCP_TOOLS.filter((t) => t.name !== "route_step" && t.name !== "confirm_respond"),
             store,
             checkHeldKeys: async (signal) => {
-              const st = await client.call<{ heldKeys?: string[]; heldModifiers?: string[] }>("safety.status", {}, { timeoutMs: 2000, signal });
+              const st = await client.call<{ heldKeys?: string[]; heldModifiers?: string[] }>(
+                "safety.status",
+                {},
+                { timeoutMs: 2000, signal }
+              );
               return hasHeldCommandKey(st?.heldKeys, st?.heldModifiers);
             },
+            requestHumanApproval: cfg.requireHumanApprovalForDestructive
+              ? async (req, signal) => {
+                  const res = await client.call<{ approved?: boolean; reason?: string }>(
+                    "confirm.request",
+                    { message: req.summary, timeoutMs: 60_000 },
+                    { timeoutMs: 65_000, signal }
+                  );
+                  return { approved: res?.approved === true, reason: res?.reason };
+                }
+              : undefined,
             onProgress: (ev) => {
               emitStreamEvent(ev as unknown as Record<string, unknown>);
             },
             executeTool: async (name, toolArgs, signal) => {
-              // When running via HUD (`--stream-events`), draw a subtle click-through ring at click coordinates
-              if (streamEvents && name === "input_click" && typeof toolArgs.x === "number" && typeof toolArgs.y === "number") {
-                client
-                  .call("overlay.draw_dsl", { script: `circle ${Math.round(toolArgs.x)},${Math.round(toolArgs.y)},28 cyan id ff-hud-ring` }, 1000)
-                  .catch(() => {});
+              // When running via HUD (`--stream-events`), briefly pulse a click-through ring at the exact
+              // coordinate space (`maxWidth` + `displayId`) of click / targeted-scroll actions, then auto-clear
+              // so a stale ring never stays frozen on screen across later steps.
+              if (name === "input_click") {
+                showHudRing(toolArgs, "cyan");
+              } else if (name === "input_scroll") {
+                showHudRing(toolArgs, "blue");
               }
               return mcp.invokeTool(name, toolArgs, signal);
             }
           });
           const res = await runner.run(goal, { startWithPlan: !noPlan, signal: sig.controller.signal });
+          if (hudRingClearTimer) {
+            clearTimeout(hudRingClearTimer);
+            hudRingClearTimer = undefined;
+          }
           if (streamEvents) {
             client.call("overlay.clear", { id: "ff-hud-ring" }, 1000).catch(() => {});
             emitStreamEvent({
@@ -490,6 +737,11 @@ async function main(): Promise<void> {
             process.exitCode = 1;
           }
         } finally {
+          try {
+            await backend.dispose?.();
+          } catch {
+            // ignore
+          }
           sig.detach();
           store.close();
         }
@@ -505,11 +757,7 @@ async function main(): Promise<void> {
           { defaultRouterConfigFromEnv, hasHeldCommandKey },
           { assertValidBackendConfig, createModelBackend, resolveModelBackendMode, resolveEffectiveBackendLabel },
           { runSimulatedABEval, runLiveABEval, loadEvalScenariosFromFile, renderEvalHtmlReport, DEFAULT_EVAL_SCENARIOS }
-        ] = await Promise.all([
-          import("./modelRouter.js"),
-          import("./cliModelBackend.js"),
-          import("./evalHarness.js")
-        ]);
+        ] = await Promise.all([import("./modelRouter.js"), import("./cliModelBackend.js"), import("./evalHarness.js")]);
         const allowedBoolFlags = new Set(["--simulate", "--live"]);
         const allowedValueFlags = new Set([
           "--backend",
@@ -550,7 +798,9 @@ async function main(): Promise<void> {
           throw new Error("--tasks is only supported with --live; --simulate runs the built-in 12-scenario suite.");
         }
         if (useLive && !tasksFile) {
-          throw new Error("--live requires --tasks <file.json> with explicit user scenarios and 'verifyAx' desktop verifiers (the built-in simulated suite is not allowed on the live desktop).");
+          throw new Error(
+            "--live requires --tasks <file.json> with explicit user scenarios and 'verifyAx' desktop verifiers (the built-in simulated suite is not allowed on the live desktop)."
+          );
         }
         const backendMode = resolveModelBackendMode(backendRaw, process.env);
         if (fastProvider !== undefined && fastProvider !== "anthropic" && fastProvider !== "openai") {
@@ -596,7 +846,7 @@ async function main(): Promise<void> {
         }
         const scenarios = absTasksFile ? loadEvalScenariosFromFile(absTasksFile) : DEFAULT_EVAL_SCENARIOS;
         const sig = attachTerminationAbort();
-        let report;
+        let report: Awaited<ReturnType<typeof runSimulatedABEval>>;
         try {
           if (useSimulate) {
             report = await runSimulatedABEval({ config: cfg, scenarios, signal: sig.controller.signal });
@@ -616,7 +866,11 @@ async function main(): Promise<void> {
                 backendLabel,
                 tools: MCP_TOOLS.filter((t) => t.name !== "route_step"),
                 checkHeldKeys: async (signal) => {
-                  const st = await client.call<{ heldKeys?: string[]; heldModifiers?: string[] }>("safety.status", {}, { timeoutMs: 2000, signal });
+                  const st = await client.call<{ heldKeys?: string[]; heldModifiers?: string[] }>(
+                    "safety.status",
+                    {},
+                    { timeoutMs: 2000, signal }
+                  );
                   return hasHeldCommandKey(st?.heldKeys, st?.heldModifiers);
                 },
                 executeTool: (name, toolArgs, signal) => mcp.invokeTool(name, toolArgs, signal),

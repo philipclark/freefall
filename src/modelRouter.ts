@@ -1,8 +1,12 @@
-import { TaskVFSStore, TASK_STORE_READONLY_OPS, safeSliceUtf16 } from "./taskStore.js";
-import { DSL_NEWLINE_REGEX, tokenizeScriptLine } from "./engineClient.js";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { type TaskVFSStore, TASK_STORE_READONLY_OPS, safeSliceUtf16 } from "./taskStore.js";
+import { DSL_NEWLINE_REGEX, canonicalizeSkydiveScript, tokenizeScriptLine } from "./engineClient.js";
 
 export type ModelTier = "fast" | "frontier";
 export type ModelProvider = "anthropic" | "openai";
+export type ModelEffort = "low" | "medium" | "high";
 export type ModelStopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "pause_turn" | "other";
 
 export interface TierModelSpec {
@@ -11,6 +15,8 @@ export interface TierModelSpec {
   baseUrl?: string;
   apiKey?: string;
   maxTokens?: number;
+  /** Reasoning effort hint passed to supported backends (e.g. Claude CLI `--effort`). */
+  effort?: ModelEffort;
   /** Compatibility switch for third-party OpenAI-compatible servers that only accept legacy `max_tokens`. */
   useLegacyMaxTokens?: boolean;
   /** False when `model` came from Freefall's built-in HTTP API default rather than explicit user/env config (R23 #14). */
@@ -26,7 +32,11 @@ export interface RouterConfigOverrides {
   frontierModel?: string;
   fastBaseUrl?: string;
   frontierBaseUrl?: string;
+  effort?: ModelEffort;
+  maxDurationMs?: number;
 }
+
+export const DEFAULT_MAX_RUN_DURATION_MS = 10 * 60 * 1000;
 
 export interface RouterConfig {
   fast: TierModelSpec;
@@ -34,13 +44,24 @@ export interface RouterConfig {
   maxFastRetries?: number;
   maxImagesInContext?: number;
   compactEveryTurns?: number;
+  /** Optional hard cap on steps (undefined or 0 = unlimited; runs are bounded by maxDurationMs). */
   maxSteps?: number;
+  /** Wall-clock time limit for the entire run in milliseconds (default 600,000 = 10 minutes; 0 disables). */
+  maxDurationMs?: number;
   /** Approximate relative cost of frontier vs fast tokens (used for savings estimates; default 5x). */
   frontierWeightRatio?: number;
   /** When true, intercepts `finish_task` calls from the `fast` tier and escalates to `frontier` for a 1-step final verification sign-off. */
   verifyFinishWithFrontier?: boolean;
   /** When true, routes every step through the `frontier` tier (useful for A/B baseline evaluation). */
   frontierOnly?: boolean;
+  /** When true, runs a bounded (<=900 ms) settled AX diff observation after mutating UI actions to save round-trips. */
+  autoObserveAfterAction?: boolean;
+  /** Optional NDJSON file path receiving per-step latency, inner-turn, and token-cache telemetry. */
+  traceFilePath?: string;
+  /** Character cap applied to `ax_snapshot.textPresentation` sent to the model (default 16,000; full `elements[]` kept internally for safety gates). */
+  axMaxCharsForModel?: number;
+  /** When true, requires explicit human approval (`requestHumanApproval`) before executing destructive key chords, destructive AX actions, or destructive text/scripts on ANY tier (including frontier). Fails closed when no approval handler is provided. */
+  requireHumanApprovalForDestructive?: boolean;
 }
 
 export interface StepClassificationInput {
@@ -107,9 +128,15 @@ export interface ModelTurnResponse {
   toolCalls: RouterToolCall[];
   stopReason?: ModelStopReason;
   rawStopReason?: string;
+  /** Number of inner LLM turns reported by CLI/agent backends (ideal = 1). */
+  innerTurns?: number;
+  /** Populated when a persistent backend restarted its session on this turn (for trace diagnostics). */
+  sessionRestartReason?: string;
   usage?: {
     inputTokens: number;
     outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
   };
 }
 
@@ -120,6 +147,10 @@ export interface ModelBackend {
     request: ModelTurnRequest,
     signal?: AbortSignal
   ): Promise<ModelTurnResponse>;
+  /** Optional hook invoked when conversation history is compacted so stateful backends can restart cleanly. */
+  resetSession?(reason?: string): Promise<void> | void;
+  /** Optional teardown hook invoked when a run finishes or aborts so persistent subprocesses exit cleanly. */
+  dispose?(): Promise<void> | void;
 }
 
 export interface TierUsageSummary {
@@ -145,11 +176,22 @@ export interface RunStepLog {
   model: string;
   reasons: string[];
   toolCalls: string[];
+  argSummaries?: string[];
   stopReason?: ModelStopReason;
   escalated?: string;
   error?: string;
   inputTokens: number;
   outputTokens: number;
+  textChars?: number;
+  wallMs?: number;
+  modelMs?: number;
+  toolMs?: number;
+  innerTurns?: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  sessionRestartReason?: string;
+  compacted?: boolean;
+  frameAgeMs?: number;
 }
 
 export interface TieredRunResult {
@@ -164,8 +206,7 @@ export interface TieredRunResult {
 export const DESTRUCTIVE_OR_SENSITIVE_PATTERN =
   /\b(delet\w*|eras\w*|wip\w*|(?:re)?format(?:s|ting|ted)?\b(?:\s+[^\s,.;:!?]+){0,4}\s+["']?(?:\/[^\s/"',.;:!?]+){0,6}\/?(?:[^\s/"',.;:!?_-]+[_-]){0,4}(?:disk\w*|drive\w*|hard[\s_-]*drive\w*|thumb[\s_-]*drive\w*|flash[\s_-]*drive\w*|volume\w*|partition\w*|ssd\w*|usb\w*|stick\w*|card\w*|macintosh\s+hd\b|hd\b|apfs\b|exfat\b|fat32\b|ntfs\b)|(?:disk\w*|drive\w*|hard[\s_-]*drive\w*|thumb[\s_-]*drive\w*|volume\w*|partition\w*|ssd\w*|usb\w*|macintosh\s+hd)\b(?:\s+\S+){0,4}\s+(?:re)?format(?:s|ting|ted)?\b|uninstall\w*|empty\w*\s+(?:the\s+)?(?:trash|bin)\b|mov\w*(?:\s+[^\s,;:!?]+){0,5}\s+to\s+(?:the\s+)?(?:trash|bin)\b|rm(?:\s+[^\s;|&]+){0,5}\s+(?:-[a-eg-qs-z]*[rf][a-z]*|--recursive|--force)\b|mkfs(?:\.[a-z0-9]+)?\b|git(?:\s+[^\s;|&]+){0,5}\s+reset(?:\s+[^\s;|&]+){0,2}\s+--hard\b|purchas\w*|buy\w*|checkout|pay(?:s|ing|ment\w*|roll|able|out\w*|pal)?\b|transfer\w*|wire\b|sudo|password\w*|credential\w*|secret\w*)\b/i;
 
-const PLANNING_OR_RECOVERY_PATTERN =
-  /\b(recover\w*|stuck|unexpected|ambiguous|replan\w*|plan\s+from\s+scratch)\b/i;
+const PLANNING_OR_RECOVERY_PATTERN = /\b(recover\w*|stuck|unexpected|ambiguous|replan\w*|plan\s+from\s+scratch)\b/i;
 
 const HIGH_RISK_OR_PLANNING_PATTERN = new RegExp(
   `${DESTRUCTIVE_OR_SENSITIVE_PATTERN.source}|${PLANNING_OR_RECOVERY_PATTERN.source}`,
@@ -188,15 +229,7 @@ const COMMAND_MODIFIER_ALIASES = new Set([
   "⌘"
 ]);
 
-const DESTRUCTIVE_BASE_KEYS = new Set([
-  "delete",
-  "del",
-  "backspace",
-  "bs",
-  "forwarddelete",
-  "fwddelete",
-  "q"
-]);
+const DESTRUCTIVE_BASE_KEYS = new Set(["delete", "del", "backspace", "bs", "forwarddelete", "fwddelete", "q"]);
 
 const MAX_PLAN_CHARS = 16_000;
 
@@ -235,12 +268,7 @@ const SAFE_FAST_AX_ACTIONS = new Set([
 ]);
 
 /** Activating AX actions that trigger UI controls and must be gated against destructive/unknown labels on the fast tier (R23 #2, #6). */
-export const ACTIVATING_AX_ACTIONS: ReadonlySet<string> = new Set([
-  "press",
-  "click",
-  "confirm",
-  "raise"
-]);
+export const ACTIVATING_AX_ACTIONS: ReadonlySet<string> = new Set(["press", "click", "confirm", "raise"]);
 
 export function normalizeAxActionName(rawAction: string): string {
   const cleaned = rawAction.replace(/[\s\u200b\ufeff\p{Cf}_-]+/gu, "").toLowerCase();
@@ -314,11 +342,7 @@ function formatStructuredAxElement(e: Record<string, unknown>): {
   }
   const semanticText = semanticParts.join(" ").trim();
   const hasSemanticText = semanticParts.length > 0;
-  const label = role
-    ? hasSemanticText
-      ? `[${role}] ${semanticText}`
-      : `[${role}]`
-    : semanticText;
+  const label = role ? (hasSemanticText ? `[${role}] ${semanticText}` : `[${role}]`) : semanticText;
   const parentElementID = typeof e.parentElementID === "number" ? e.parentElementID : null;
 
   // Build searchable content for `verifyAx` WITHOUT coordinates, element IDs, or internal AX identifiers like `_NS:42` (R24 #13, R25 #5)
@@ -498,7 +522,10 @@ export function parseAxSnapshotBlocks(
           upsertedElements.set(eid, entry);
           upsertedLabels.set(eid, entry.label);
         } else {
-          const cleaned = line.replace(/\s*@\([^)]*\)/g, "").replace(/\s*\{[^}]*\}/g, "").trim();
+          const cleaned = line
+            .replace(/\s*@\([^)]*\)/g, "")
+            .replace(/\s*\{[^}]*\}/g, "")
+            .trim();
           if (cleaned) searchParts.push(cleaned);
         }
       }
@@ -602,10 +629,16 @@ export function resolveAxElementForAction(
 ): { ok: true; effectiveText: string; label: string } | { ok: false; reason: string } {
   const eid = typeof args.elementID === "number" ? args.elementID : null;
   if (eid === null) {
-    return { ok: false, reason: "Fast tier proposed activating AX action without a numeric elementID; escalating to frontier." };
+    return {
+      ok: false,
+      reason: "Fast tier proposed activating AX action without a numeric elementID; escalating to frontier."
+    };
   }
   if (!state) {
-    return { ok: false, reason: `Fast tier proposed activating AX action on element #${eid} with no observed AX snapshot; escalating to frontier.` };
+    return {
+      ok: false,
+      reason: `Fast tier proposed activating AX action on element #${eid} with no observed AX snapshot; escalating to frontier.`
+    };
   }
   const reqRev = typeof args.revision === "number" ? args.revision : null;
   const reqPid = typeof args.pid === "number" ? args.pid : null;
@@ -759,7 +792,9 @@ export function isToolCallDestructiveForFastTier(
   commandHeld = false,
   axState?: AxSessionSnapshotState
 ): boolean {
-  return inspectToolCallRisk({ id: "audit", name, arguments: args }, "fast", false, true, commandHeld, axState) !== null;
+  return (
+    inspectToolCallRisk({ id: "audit", name, arguments: args }, "fast", false, true, commandHeld, axState) !== null
+  );
 }
 
 const ROUTINE_EXECUTION_TOOLS = new Set([
@@ -834,11 +869,7 @@ export function estimateTextTokens(text: string): number {
  * - Anthropic: scales to fit <=1568px on long edge, then `ceil((w * h) / 750)`.
  * - OpenAI (high detail): scales to fit 2048x2048, shortest side <=768, then `85 + 170 * tiles(512x512)`.
  */
-export function estimateImageTokens(
-  width: number,
-  height: number,
-  provider: ModelProvider = "anthropic"
-): number {
+export function estimateImageTokens(width: number, height: number, provider: ModelProvider = "anthropic"): number {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return 0;
   }
@@ -895,8 +926,11 @@ export function defaultRouterConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   overrides: RouterConfigOverrides = {}
 ): RouterConfig {
-  const keyDefaultProvider: ModelProvider =
-    env.ANTHROPIC_API_KEY ? "anthropic" : env.OPENAI_API_KEY ? "openai" : "anthropic";
+  const keyDefaultProvider: ModelProvider = env.ANTHROPIC_API_KEY
+    ? "anthropic"
+    : env.OPENAI_API_KEY
+      ? "openai"
+      : "anthropic";
 
   const fastEnvProvider: ModelProvider = parseProviderEnv(env.FREEFALL_FAST_PROVIDER) ?? keyDefaultProvider;
   const fastProvider: ModelProvider = overrides.fastProvider ?? fastEnvProvider;
@@ -905,7 +939,8 @@ export function defaultRouterConfigFromEnv(
 
   const frontierEnvProvider: ModelProvider = parseProviderEnv(env.FREEFALL_FRONTIER_PROVIDER) ?? keyDefaultProvider;
   const frontierProvider: ModelProvider = overrides.frontierProvider ?? frontierEnvProvider;
-  const frontierSwitched = overrides.frontierProvider !== undefined && overrides.frontierProvider !== frontierEnvProvider;
+  const frontierSwitched =
+    overrides.frontierProvider !== undefined && overrides.frontierProvider !== frontierEnvProvider;
 
   const resolveModel = (
     tier: ModelTier,
@@ -956,11 +991,26 @@ export function defaultRouterConfigFromEnv(
     return provider === "anthropic" ? env.ANTHROPIC_API_KEY : env.OPENAI_API_KEY;
   };
 
-  const useLegacyMaxTokens = env.FREEFALL_OPENAI_LEGACY_MAX_TOKENS === "1" || env.FREEFALL_OPENAI_LEGACY_MAX_TOKENS === "true";
+  const useLegacyMaxTokens =
+    env.FREEFALL_OPENAI_LEGACY_MAX_TOKENS === "1" || env.FREEFALL_OPENAI_LEGACY_MAX_TOKENS === "true";
+  const envEffortRaw = env.FREEFALL_EFFORT?.trim().toLowerCase();
+  const resolvedEffort: ModelEffort | undefined =
+    overrides.effort ??
+    (envEffortRaw === "low" || envEffortRaw === "medium" || envEffortRaw === "high" ? envEffortRaw : undefined);
   const fastModelInfo = resolveModel("fast", fastProvider, fastSwitched, overrides.fastModel);
   const frontierModelInfo = resolveModel("frontier", frontierProvider, frontierSwitched, overrides.frontierModel);
   const fastBaseInfo = resolveBaseUrl("fast", fastProvider, fastSwitched, overrides.fastBaseUrl);
   const frontierBaseInfo = resolveBaseUrl("frontier", frontierProvider, frontierSwitched, overrides.frontierBaseUrl);
+
+  const envMaxDurationRaw = env.FREEFALL_MAX_DURATION_MS?.trim();
+  const parsedEnvMaxDuration =
+    envMaxDurationRaw !== undefined && envMaxDurationRaw !== "" ? Number(envMaxDurationRaw) : undefined;
+  const resolvedMaxDurationMs =
+    overrides.maxDurationMs !== undefined
+      ? overrides.maxDurationMs
+      : parsedEnvMaxDuration !== undefined && Number.isFinite(parsedEnvMaxDuration) && parsedEnvMaxDuration >= 0
+        ? Math.floor(parsedEnvMaxDuration)
+        : DEFAULT_MAX_RUN_DURATION_MS;
 
   return {
     fast: {
@@ -971,6 +1021,7 @@ export function defaultRouterConfigFromEnv(
       ...(fastBaseInfo.droppedBaseUrlEnv ? { droppedBaseUrlEnv: fastBaseInfo.droppedBaseUrlEnv } : {}),
       apiKey: resolveApiKey("fast", fastProvider, fastSwitched),
       maxTokens: 1536,
+      ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       useLegacyMaxTokens
     },
     frontier: {
@@ -981,12 +1032,13 @@ export function defaultRouterConfigFromEnv(
       ...(frontierBaseInfo.droppedBaseUrlEnv ? { droppedBaseUrlEnv: frontierBaseInfo.droppedBaseUrlEnv } : {}),
       apiKey: resolveApiKey("frontier", frontierProvider, frontierSwitched),
       maxTokens: 4096,
+      ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       useLegacyMaxTokens
     },
     maxFastRetries: 2,
     maxImagesInContext: 2,
     compactEveryTurns: 20,
-    maxSteps: 40,
+    maxDurationMs: resolvedMaxDurationMs,
     frontierWeightRatio: 5.0
   };
 }
@@ -1202,13 +1254,19 @@ function inspectToolCallRisk(
       }
     }
   }
+  // ALL tiers (both fast and frontier): the model may NEVER clear a human Double-Escape / InputGuard
+  // interrupt latch or approve/deny an interactive human confirmation itself!
+  if (tc.name === "confirm_respond") {
+    return tier === "fast"
+      ? "Fast tier is not permitted to approve or respond to interactive confirmations; escalating to frontier."
+      : "Model is not permitted to approve or respond to interactive human confirmations. Wait for the user to click Allow Once or Cancel in the Freefall HUD.";
+  }
+  if (tc.name === "safety_status" && tc.arguments.clearInterrupt === true) {
+    return tier === "fast"
+      ? "Fast tier is not permitted to clear an InputGuard human-interrupt latch; escalating to frontier."
+      : "Model is not permitted to clear a human InputGuard interrupt latch. Wait for the user to click Resume in the Freefall HUD.";
+  }
   if (tier === "fast") {
-    if (tc.name === "confirm_respond") {
-      return "Fast tier is not permitted to approve or respond to interactive confirmations; escalating to frontier.";
-    }
-    if (tc.name === "safety_status" && tc.arguments.clearInterrupt === true) {
-      return "Fast tier is not permitted to clear an InputGuard human-interrupt latch; escalating to frontier.";
-    }
     if (tc.name === "set_plan") {
       return "Fast tier is not permitted to replace the active frontier plan; escalating to frontier.";
     }
@@ -1219,7 +1277,11 @@ function inspectToolCallRisk(
     ) {
       return `Fast tier proposed destructive or suspicious key chord '${tc.arguments.key}'; escalating to frontier.`;
     }
-    if (tc.name === "input_type" && typeof tc.arguments.text === "string" && DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(tc.arguments.text)) {
+    if (
+      tc.name === "input_type" &&
+      typeof tc.arguments.text === "string" &&
+      DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(tc.arguments.text)
+    ) {
       return "Fast tier proposed typing high-risk/destructive text; escalating to frontier.";
     }
     if (tc.name === "ax_action") {
@@ -1246,9 +1308,88 @@ function inspectToolCallRisk(
     }
     if (
       highRiskGoal &&
-      (tc.name === "ax_action" || tc.name === "input_click" || tc.name === "input_key" || tc.name === "run_script" || tc.name === "input_type")
+      (tc.name === "ax_action" ||
+        tc.name === "input_click" ||
+        tc.name === "input_key" ||
+        tc.name === "run_script" ||
+        tc.name === "input_type")
     ) {
       return `High-risk goal requires frontier oversight before executing '${tc.name}'.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Tier-independent destructive/sensitive action detector used to gate execution behind explicit
+ * human approval (e.g. Freefall HUD "Allow Once / Cancel") on ALL tiers including frontier.
+ * Never includes raw typed secrets/passwords in the user-facing summary.
+ */
+export function inspectDestructiveActionForApproval(
+  tc: RouterToolCall,
+  commandHeld: boolean,
+  axState?: AxSessionSnapshotState
+): { reason: string; summary: string } | null {
+  if (tc.name === "run_script" && tc.arguments.dryRun !== true && typeof tc.arguments.script === "string") {
+    const script = tc.arguments.script;
+    const scan = scanScript(script, commandHeld);
+    if (DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(script)) {
+      return {
+        reason: "Script contains destructive or sensitive operations.",
+        summary: "Run desktop script containing destructive or sensitive action"
+      };
+    }
+    if (scan.destructiveReason) {
+      return {
+        reason: scan.destructiveReason,
+        summary: "Run desktop script with destructive key chord"
+      };
+    }
+  }
+  if (
+    tc.name === "input_key" &&
+    typeof tc.arguments.key === "string" &&
+    (isDestructiveKeyChord(tc.arguments.key, commandHeld) || hasSuspiciousKeyChars(tc.arguments.key))
+  ) {
+    return {
+      reason: `Destructive or sensitive key chord '${tc.arguments.key}'.`,
+      summary: `Press destructive key chord '${safeSliceUtf16(tc.arguments.key, 40)}'`
+    };
+  }
+  if (
+    tc.name === "input_type" &&
+    typeof tc.arguments.text === "string" &&
+    DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(tc.arguments.text)
+  ) {
+    return {
+      reason: "Typed text matches destructive or sensitive pattern.",
+      summary: `Type destructive or sensitive text (${tc.arguments.text.length} chars)`
+    };
+  }
+  if (tc.name === "ax_action") {
+    const rawAction = typeof tc.arguments.action === "string" ? tc.arguments.action : "";
+    const normAction = normalizeAxActionName(rawAction);
+    if (!rawAction || hasSuspiciousKeyChars(rawAction) || !SAFE_FAST_AX_ACTIONS.has(normAction)) {
+      return {
+        reason: `Non-routine or destructive AX action '${rawAction}'.`,
+        summary: `Perform AX action '${safeSliceUtf16(rawAction || "unknown", 32)}' on control #${String(tc.arguments.elementID ?? "?")}`
+      };
+    }
+    if (typeof tc.arguments.value === "string" && DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(tc.arguments.value)) {
+      return {
+        reason: "AX setValue matches destructive or sensitive pattern.",
+        summary: `Set sensitive/destructive value on control #${String(tc.arguments.elementID ?? "?")}`
+      };
+    }
+    if (ACTIVATING_AX_ACTIONS.has(normAction)) {
+      const resolved = resolveAxElementForAction(axState, tc.arguments);
+      if (resolved.ok && DESTRUCTIVE_OR_SENSITIVE_PATTERN.test(resolved.effectiveText)) {
+        const cleanLbl = safeSliceUtf16(resolved.label, 80);
+        return {
+          reason: `Activating destructive or sensitive control #${String(tc.arguments.elementID ?? "?")} (${cleanLbl}).`,
+          summary: `Click destructive control ${cleanLbl}`
+        };
+      }
     }
   }
   return null;
@@ -1266,6 +1407,209 @@ function updateCommandHeldState(tc: RouterToolCall, current: boolean): boolean {
     return scanScript(tc.arguments.script, current).finalCommandHeld;
   }
   return current;
+}
+
+export interface CompactedAxSnapshotResult {
+  blocks: RouterContentBlock[];
+  rawChars: number;
+  compactChars: number;
+  textLen: number;
+  diffOversized: boolean;
+  isBaseline: boolean;
+  pid: number | null;
+  revision: number | null;
+  appName: string | null;
+  textPresentation: string;
+}
+
+/**
+ * Strips bulky structured `elements[]` from `ax_snapshot` tool output AFTER the runner's
+ * internal safety/risk state has already ingested it, sending only compact `textPresentation`
+ * and metadata to the model (typically ~8x smaller). Flags oversized diffs and enforces `maxChars`.
+ */
+export function compactAxSnapshotBlocksForModel(
+  blocks: RouterContentBlock[],
+  maxChars = 24_000,
+  lastBaselineTextLen?: number
+): CompactedAxSnapshotResult {
+  const safeMax = Math.max(1_000, Math.floor(maxChars));
+  let rawChars = 0;
+  let compactChars = 0;
+  let textLen = 0;
+  let diffOversized = false;
+  let isBaseline = true;
+  let pid: number | null = null;
+  let revision: number | null = null;
+  let appName: string | null = null;
+  let textPresentation = "";
+  const outBlocks: RouterContentBlock[] = [];
+
+  for (const b of blocks) {
+    if (b.type !== "text" || typeof b.text !== "string") {
+      outBlocks.push(b);
+      continue;
+    }
+    rawChars += b.text.length;
+    try {
+      const parsed = JSON.parse(b.text) as Record<string, unknown>;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof parsed.textPresentation === "string"
+      ) {
+        let presentation = parsed.textPresentation;
+        textLen = presentation.length;
+        const parsedIsBaseline = parsed.isBaseline !== false;
+        isBaseline = parsedIsBaseline;
+        pid = typeof parsed.pid === "number" && Number.isFinite(parsed.pid) ? parsed.pid : null;
+        revision = typeof parsed.revision === "number" && Number.isFinite(parsed.revision) ? parsed.revision : null;
+        appName = typeof parsed.appName === "string" && parsed.appName.trim() ? parsed.appName.trim() : null;
+
+        let truncated = parsed.truncated === true;
+        if (
+          !parsedIsBaseline &&
+          lastBaselineTextLen &&
+          presentation.length > Math.max(lastBaselineTextLen * 1.15, 16_000)
+        ) {
+          diffOversized = true;
+        }
+        if (presentation.length > safeMax) {
+          presentation = `${safeSliceUtf16(presentation, safeMax - 32)}\n...[ax text truncated]`;
+          truncated = true;
+        }
+        textPresentation = presentation;
+
+        const compactPayload: Record<string, unknown> = {
+          ...(appName !== null ? { appName } : {}),
+          ...(pid !== null ? { pid } : {}),
+          ...(revision !== null ? { revision } : {}),
+          ...(typeof parsed.baseRevision === "number" ? { baseRevision: parsed.baseRevision } : {}),
+          isBaseline: parsedIsBaseline,
+          ...(typeof parsed.elementCount === "number" ? { elementCount: parsed.elementCount } : {}),
+          ...(Array.isArray(parsed.elements) && typeof parsed.elementCount !== "number"
+            ? { elementCount: parsed.elements.length }
+            : {}),
+          ...(typeof parsed.removedElementCount === "number"
+            ? { removedElementCount: parsed.removedElementCount }
+            : {}),
+          ...(truncated ? { truncated: true } : {}),
+          ...(diffOversized ? { diffOversized: true } : {}),
+          textPresentation: presentation
+        };
+        const serialized = JSON.stringify(compactPayload);
+        compactChars += serialized.length;
+        outBlocks.push({ type: "text", text: serialized });
+        continue;
+      }
+    } catch {
+      // Non-JSON or error text block — pass through unmodified
+    }
+    compactChars += b.text.length;
+    outBlocks.push(b);
+  }
+
+  return {
+    blocks: outBlocks,
+    rawChars,
+    compactChars,
+    textLen,
+    diffOversized,
+    isBaseline,
+    pid,
+    revision,
+    appName,
+    textPresentation
+  };
+}
+
+export function compactWindowListBlocksForModel(blocks: RouterContentBlock[]): RouterContentBlock[] {
+  const out: RouterContentBlock[] = [];
+  for (const b of blocks) {
+    if (b.type !== "text" || typeof b.text !== "string") {
+      out.push(b);
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(b.text) as unknown;
+      if (Array.isArray(parsed)) {
+        const wins = parsed.filter((w): w is Record<string, unknown> => Boolean(w && typeof w === "object"));
+        const anyTitled = wins.some((w) => typeof w.name === "string" && w.name.trim().length > 0);
+        const filtered = wins.filter((w) => {
+          const level = typeof w.level === "number" ? w.level : 0;
+          if (level !== 0) return false;
+          if (anyTitled) {
+            return typeof w.name === "string" && w.name.trim().length > 0;
+          }
+          return true;
+        });
+        const lines = filtered.slice(0, 60).map((w) => {
+          const pid = typeof w.ownerPID === "number" ? w.ownerPID : "?";
+          const owner = typeof w.ownerName === "string" ? w.ownerName : "App";
+          const title = typeof w.name === "string" && w.name.trim() ? ` "${safeSliceUtf16(w.name.trim(), 70)}"` : "";
+          const bnd = w.bounds as { x?: number; y?: number; width?: number; height?: number } | undefined;
+          const geom =
+            bnd && typeof bnd.width === "number" && typeof bnd.height === "number"
+              ? ` (${Math.round(bnd.x ?? 0)},${Math.round(bnd.y ?? 0)} ${Math.round(bnd.width)}x${Math.round(bnd.height)})`
+              : "";
+          return `pid=${pid} [${owner}]${title}${geom}`;
+        });
+        out.push({
+          type: "text",
+          text: JSON.stringify({
+            totalWindows: wins.length,
+            shown: lines.length,
+            windows: lines.join("\n")
+          })
+        });
+        continue;
+      }
+    } catch {
+      // pass through non-array text
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+export function summarizeToolCallForLog(tc: RouterToolCall): string {
+  const a = tc.arguments ?? {};
+  switch (tc.name) {
+    case "input_click":
+      return typeof a.x === "number" && typeof a.y === "number"
+        ? `input_click(${Math.round(a.x)},${Math.round(a.y)})`
+        : "input_click()";
+    case "input_scroll":
+      return `input_scroll(dy=${String(a.dy ?? 0)}${typeof a.x === "number" ? ` @${Math.round(a.x)},${Math.round(Number(a.y ?? 0))}` : ""})`;
+    case "input_key":
+      return `input_key(${safeSliceUtf16(String(a.key ?? ""), 24)})`;
+    case "input_type":
+      // Log only length of typed text, never raw secrets/payloads
+      return `input_type(len=${typeof a.text === "string" ? a.text.length : 0})`;
+    case "ax_snapshot":
+      return `ax_snapshot(${typeof a.appName === "string" ? a.appName : a.pid !== undefined ? `pid=${a.pid}` : "front"}${a.diffOnly === true ? ",diff" : ""})`;
+    case "ax_action":
+      return `ax_action(#${String(a.elementID ?? "?")},${String(a.action ?? "")})`;
+    case "app_activate":
+      return `app_activate(${safeSliceUtf16(String(a.app ?? ""), 32)})`;
+    case "open_url": {
+      let host = "";
+      try {
+        host = new URL(String(a.url ?? "")).host;
+      } catch {
+        host = safeSliceUtf16(String(a.url ?? ""), 32);
+      }
+      return `open_url(${host})`;
+    }
+    case "run_script": {
+      const lines = typeof a.script === "string" ? a.script.split(DSL_NEWLINE_REGEX).filter((l) => l.trim()).length : 0;
+      return `run_script(${lines}L)`;
+    }
+    case "screen_capture":
+      return `screen_capture(${a.maxWidth !== undefined ? `w=${a.maxWidth}` : "1440"}${a.waitMs ? `,wait=${a.waitMs}` : ""})`;
+    default:
+      return tc.name;
+  }
 }
 
 /**
@@ -1311,7 +1655,8 @@ export class TierUsageTracker {
   private readonly frontierWeightRatio: number;
 
   constructor(frontierWeightRatio = 5.0) {
-    this.frontierWeightRatio = Number.isFinite(frontierWeightRatio) && frontierWeightRatio >= 1 ? frontierWeightRatio : 5.0;
+    this.frontierWeightRatio =
+      Number.isFinite(frontierWeightRatio) && frontierWeightRatio >= 1 ? frontierWeightRatio : 5.0;
   }
 
   recordStep(tier: ModelTier, inputTokens: number, outputTokens: number): void {
@@ -1444,11 +1789,12 @@ export class HttpModelBackend implements ModelBackend {
     signal?: AbortSignal
   ): Promise<ModelTurnResponse> {
     const apiKey =
-      spec.apiKey ||
-      (spec.provider === "anthropic" ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY);
+      spec.apiKey || (spec.provider === "anthropic" ? process.env.ANTHROPIC_API_KEY : process.env.OPENAI_API_KEY);
     if (!apiKey) {
       const envVar = spec.provider === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY";
-      throw new Error(`Missing API key for ${tier} tier (${spec.provider}/${spec.model}). Set ${envVar} or configure apiKey.`);
+      throw new Error(
+        `Missing API key for ${tier} tier (${spec.provider}/${spec.model}). Set ${envVar} or configure apiKey.`
+      );
     }
 
     const timeoutSignal = AbortSignal.timeout(this.requestTimeoutMs);
@@ -1478,7 +1824,7 @@ export class HttpModelBackend implements ModelBackend {
               type: "image",
               source: { type: "base64", media_type: b.mimeType || "image/jpeg", data: b.data }
             });
-          } else if (b.text && b.text.trim()) {
+          } else if (b.text?.trim()) {
             toolContent.push({ type: "text", text: b.text });
           }
         }
@@ -1506,7 +1852,7 @@ export class HttpModelBackend implements ModelBackend {
             type: "image",
             source: { type: "base64", media_type: b.mimeType || "image/jpeg", data: b.data }
           });
-        } else if (b.text && b.text.trim()) {
+        } else if (b.text?.trim()) {
           // Anthropic rejects whitespace-only text blocks with HTTP 400 (R19 #5)
           contentBlocks.push({ type: "text", text: b.text.trim() });
         }
@@ -1534,15 +1880,33 @@ export class HttpModelBackend implements ModelBackend {
       }
     }
 
+    const cachedTools = request.tools.map((t, idx) => ({
+      name: t.name,
+      description: t.description,
+      input_schema: t.inputSchema,
+      ...(idx === request.tools.length - 1 ? { cache_control: { type: "ephemeral" } } : {})
+    }));
+
+    // Add a rolling ephemeral cache breakpoint on the penultimate user turn so growing history hits cache
+    if (anthropicMessages.length >= 2) {
+      for (let i = anthropicMessages.length - 2; i >= 0; i--) {
+        const msg = anthropicMessages[i];
+        if (msg.role === "user" && msg.content.length > 0) {
+          const lastIdx = msg.content.length - 1;
+          const lastBlk = msg.content[lastIdx];
+          if (lastBlk && typeof lastBlk === "object" && !Array.isArray(lastBlk)) {
+            msg.content[lastIdx] = { ...(lastBlk as Record<string, unknown>), cache_control: { type: "ephemeral" } };
+          }
+          break;
+        }
+      }
+    }
+
     const body = {
       model: spec.model,
       max_tokens: spec.maxTokens ?? request.maxTokens,
-      system: request.systemPrompt,
-      tools: request.tools.map((t) => ({
-        name: t.name,
-        description: t.description,
-        input_schema: t.inputSchema
-      })),
+      system: [{ type: "text", text: request.systemPrompt, cache_control: { type: "ephemeral" } }],
+      tools: cachedTools,
       messages: anthropicMessages
     };
 
@@ -1564,7 +1928,12 @@ export class HttpModelBackend implements ModelBackend {
     const json = (await res.json()) as {
       stop_reason?: string;
       content?: Array<{ type: string; text?: string; id?: string; name?: string; input?: unknown }>;
-      usage?: { input_tokens?: number; output_tokens?: number };
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      };
     };
     const textParts: string[] = [];
     const toolCalls: RouterToolCall[] = [];
@@ -1588,14 +1957,24 @@ export class HttpModelBackend implements ModelBackend {
         }
       }
     }
+    const cacheRead =
+      typeof json.usage?.cache_read_input_tokens === "number" ? json.usage.cache_read_input_tokens : undefined;
+    const cacheCreate =
+      typeof json.usage?.cache_creation_input_tokens === "number" ? json.usage.cache_creation_input_tokens : undefined;
     return {
       text: textParts.join("\n") || undefined,
       toolCalls,
       stopReason: normalizeAnthropicStopReason(json.stop_reason),
       rawStopReason: json.stop_reason,
+      innerTurns: 1,
       usage:
         json.usage && typeof json.usage.input_tokens === "number" && typeof json.usage.output_tokens === "number"
-          ? { inputTokens: json.usage.input_tokens, outputTokens: json.usage.output_tokens }
+          ? {
+              inputTokens: json.usage.input_tokens + (cacheRead ?? 0) + (cacheCreate ?? 0),
+              outputTokens: json.usage.output_tokens,
+              ...(cacheRead !== undefined ? { cacheReadInputTokens: cacheRead } : {}),
+              ...(cacheCreate !== undefined ? { cacheCreationInputTokens: cacheCreate } : {})
+            }
           : undefined
     };
   }
@@ -1608,9 +1987,7 @@ export class HttpModelBackend implements ModelBackend {
   ): Promise<ModelTurnResponse> {
     const url = buildProviderEndpoint("openai", spec.baseUrl);
 
-    const openaiMessages: Array<Record<string, unknown>> = [
-      { role: "system", content: request.systemPrompt }
-    ];
+    const openaiMessages: Array<Record<string, unknown>> = [{ role: "system", content: request.systemPrompt }];
     // Defer screenshot user messages until AFTER all consecutive `role: "tool"` messages for a parallel batch (P2-1)
     let pendingToolImages: RouterContentBlock[] = [];
     const flushPendingToolImages = () => {
@@ -1745,7 +2122,9 @@ export class HttpModelBackend implements ModelBackend {
           parseError = `Truncated or malformed JSON arguments for tool '${name}'.`;
         }
       }
-      toolCalls.push(parseError ? { id: tc.id, name, arguments: {}, parseError } : { id: tc.id, name, arguments: parsedArgs });
+      toolCalls.push(
+        parseError ? { id: tc.id, name, arguments: {}, parseError } : { id: tc.id, name, arguments: parsedArgs }
+      );
     }
     return {
       text: msg?.content ?? undefined,
@@ -1846,15 +2225,32 @@ export type ToolExecutedAuditHook = (info: {
   commandKeyHeld: boolean;
 }) => void;
 
+export type HumanApprovalFn = (
+  req: { tool: string; reason: string; summary: string },
+  signal?: AbortSignal
+) => Promise<{ approved: boolean; reason?: string }>;
+
 export interface RunnerProgressEvent {
-  type: "start" | "step_start" | "action" | "interrupted" | "done";
+  type: "start" | "step_start" | "action" | "approval_needed" | "interrupted" | "done";
   step?: number;
   maxSteps?: number;
+  maxDurationMs?: number;
   tier?: ModelTier;
   tool?: string;
   label: string;
   completed?: boolean;
   summary?: string;
+}
+
+function formatRunDurationLabel(ms: number): string {
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}m`;
+  if (ms >= 60_000) {
+    const mins = Math.floor(ms / 60_000);
+    const secs = Math.round((ms % 60_000) / 1000);
+    return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000}s`;
+  return `${ms}ms`;
 }
 
 /**
@@ -1868,7 +2264,10 @@ export function describeToolActionForHumans(
 ): string {
   const cleanLabel = (raw: string | undefined): string | null => {
     if (!raw) return null;
-    const stripped = raw.replace(/^\[[^\]]+\]\s*/, "").replace(/^"(.*)"$/, "$1").trim();
+    const stripped = raw
+      .replace(/^\[[^\]]+\]\s*/, "")
+      .replace(/^"(.*)"$/, "$1")
+      .trim();
     return stripped ? safeSliceUtf16(stripped, 42) : null;
   };
   switch (name) {
@@ -1876,6 +2275,16 @@ export function describeToolActionForHumans(
       return typeof args.app === "string" && args.app.trim()
         ? `Switching to ${safeSliceUtf16(args.app.trim(), 32)}…`
         : "Switching apps…";
+    case "open_url": {
+      if (typeof args.url === "string") {
+        try {
+          return `Opening ${safeSliceUtf16(new URL(args.url).host, 36)}…`;
+        } catch {
+          return "Opening URL…";
+        }
+      }
+      return "Opening URL…";
+    }
     case "ax_snapshot":
       return typeof args.appName === "string" && args.appName.trim()
         ? `Inspecting ${safeSliceUtf16(args.appName.trim(), 32)}…`
@@ -1894,14 +2303,55 @@ export function describeToolActionForHumans(
       const txt = typeof args.text === "string" ? args.text.replace(/\s+/g, " ").trim() : "";
       return txt ? `Typing "${safeSliceUtf16(txt, 28)}"…` : "Typing text…";
     }
-    case "input_click":
-      return "Clicking on screen…";
+    case "input_click": {
+      const count = typeof args.count === "number" ? args.count : 1;
+      const btn = typeof args.button === "string" ? args.button : "left";
+      const verb =
+        btn === "right"
+          ? "Right-clicking"
+          : count === 2
+            ? "Double-clicking"
+            : count === 3
+              ? "Triple-clicking"
+              : "Clicking";
+      if (
+        typeof args.x === "number" &&
+        Number.isFinite(args.x) &&
+        typeof args.y === "number" &&
+        Number.isFinite(args.y)
+      ) {
+        return `${verb} at (${Math.round(args.x)}, ${Math.round(args.y)})…`;
+      }
+      return `${verb} on screen…`;
+    }
     case "input_move":
+      if (
+        typeof args.x === "number" &&
+        Number.isFinite(args.x) &&
+        typeof args.y === "number" &&
+        Number.isFinite(args.y)
+      ) {
+        return `Moving pointer to (${Math.round(args.x)}, ${Math.round(args.y)})…`;
+      }
       return "Moving pointer…";
     case "input_drag":
       return "Dragging on screen…";
-    case "input_scroll":
-      return "Scrolling…";
+    case "input_scroll": {
+      const dy = typeof args.dy === "number" && Number.isFinite(args.dy) ? Math.round(args.dy) : 0;
+      const dx = typeof args.dx === "number" && Number.isFinite(args.dx) ? Math.round(args.dx) : 0;
+      const dir = dy < 0 ? "down" : dy > 0 ? "up" : dx !== 0 ? (dx < 0 ? "right" : "left") : "";
+      const mag = Math.abs(dy || dx);
+      const at =
+        typeof args.x === "number" && Number.isFinite(args.x) && typeof args.y === "number" && Number.isFinite(args.y)
+          ? ` at (${Math.round(args.x)}, ${Math.round(args.y)})`
+          : "";
+      if (dir && mag > 0) {
+        return `Scrolling ${dir} (${mag}px)${at}…`;
+      }
+      return `Scrolling${at}…`;
+    }
+    case "escalate_to_planner":
+      return "Re-evaluating plan…";
     case "input_key":
     case "input_hotkey":
       return typeof args.key === "string" && args.key.trim()
@@ -1926,10 +2376,18 @@ export class TieredAgentRunner {
   private readonly config: Required<
     Pick<
       RouterConfig,
-      "maxFastRetries" | "maxImagesInContext" | "compactEveryTurns" | "maxSteps" | "frontierWeightRatio" | "verifyFinishWithFrontier" | "frontierOnly"
+      | "maxFastRetries"
+      | "maxImagesInContext"
+      | "compactEveryTurns"
+      | "frontierWeightRatio"
+      | "verifyFinishWithFrontier"
+      | "frontierOnly"
+      | "autoObserveAfterAction"
+      | "axMaxCharsForModel"
+      | "requireHumanApprovalForDestructive"
     >
   > &
-    Pick<RouterConfig, "fast" | "frontier">;
+    Pick<RouterConfig, "fast" | "frontier" | "traceFilePath" | "maxSteps" | "maxDurationMs">;
   private readonly backend: ModelBackend;
   private readonly executeTool: ToolExecutorFn;
   private readonly tools: RouterToolSchema[];
@@ -1937,6 +2395,7 @@ export class TieredAgentRunner {
   private readonly checkHeldKeys?: (signal?: AbortSignal) => Promise<boolean>;
   private readonly onToolExecuted?: ToolExecutedAuditHook;
   private readonly onProgress?: (event: RunnerProgressEvent) => void;
+  private readonly requestHumanApproval?: HumanApprovalFn;
 
   constructor(opts: {
     config: RouterConfig;
@@ -1950,20 +2409,37 @@ export class TieredAgentRunner {
     onToolExecuted?: ToolExecutedAuditHook;
     /** Optional live plain-English progress callback for GUI/HUD status updates. */
     onProgress?: (event: RunnerProgressEvent) => void;
+    /** Optional interactive human approval gate invoked for destructive/sensitive actions on all tiers. */
+    requestHumanApproval?: HumanApprovalFn;
   }) {
+    const resolvedMaxSteps =
+      opts.config.maxSteps !== undefined && Number.isFinite(opts.config.maxSteps) && opts.config.maxSteps > 0
+        ? Math.floor(opts.config.maxSteps)
+        : undefined;
+    const resolvedMaxDurationMs =
+      opts.config.maxDurationMs === undefined
+        ? DEFAULT_MAX_RUN_DURATION_MS
+        : Number.isFinite(opts.config.maxDurationMs) && opts.config.maxDurationMs > 0
+          ? Math.max(1, Math.floor(opts.config.maxDurationMs))
+          : undefined;
     this.config = {
       fast: opts.config.fast,
       frontier: opts.config.frontier,
       maxFastRetries: Math.max(1, Math.min(10, Math.floor(opts.config.maxFastRetries ?? 2))),
       maxImagesInContext: Math.max(1, Math.min(4, Math.floor(opts.config.maxImagesInContext ?? 2))),
       compactEveryTurns: Math.max(5, Math.min(100, Math.floor(opts.config.compactEveryTurns ?? 20))),
-      maxSteps: Math.max(1, Math.min(200, Math.floor(opts.config.maxSteps ?? 40))),
+      maxSteps: resolvedMaxSteps,
+      maxDurationMs: resolvedMaxDurationMs,
       frontierWeightRatio:
         Number.isFinite(opts.config.frontierWeightRatio) && (opts.config.frontierWeightRatio ?? 0) >= 1
           ? (opts.config.frontierWeightRatio as number)
           : 5.0,
       verifyFinishWithFrontier: opts.config.verifyFinishWithFrontier === true,
-      frontierOnly: opts.config.frontierOnly === true
+      frontierOnly: opts.config.frontierOnly === true,
+      autoObserveAfterAction: opts.config.autoObserveAfterAction === true,
+      axMaxCharsForModel: Math.max(2_000, Math.min(100_000, Math.floor(opts.config.axMaxCharsForModel ?? 16_000))),
+      requireHumanApprovalForDestructive: opts.config.requireHumanApprovalForDestructive === true,
+      traceFilePath: opts.config.traceFilePath
     };
     this.backend = opts.backend;
     this.executeTool = opts.executeTool;
@@ -1972,9 +2448,25 @@ export class TieredAgentRunner {
     this.checkHeldKeys = opts.checkHeldKeys;
     this.onToolExecuted = opts.onToolExecuted;
     this.onProgress = opts.onProgress;
+    this.requestHumanApproval = opts.requestHumanApproval;
   }
 
-  private async updateTaskStateSafe(taskId: number | undefined, state: "active" | "queued" | "done", signal?: AbortSignal): Promise<void> {
+  private appendTraceLine(record: Record<string, unknown>): void {
+    const tracePath = this.config.traceFilePath;
+    if (!tracePath) return;
+    try {
+      fs.mkdirSync(path.dirname(tracePath), { recursive: true, mode: 0o700 });
+      fs.appendFileSync(tracePath, `${JSON.stringify(record)}\n`, { encoding: "utf8", mode: 0o600 });
+    } catch {
+      // Trace logging is best-effort and never interrupts a run
+    }
+  }
+
+  private async updateTaskStateSafe(
+    taskId: number | undefined,
+    state: "active" | "queued" | "done",
+    signal?: AbortSignal
+  ): Promise<void> {
     if (!this.store || taskId === undefined) return;
     try {
       await runStoreWithRetry(() => this.store!.updateTaskState(taskId, state), signal);
@@ -1987,13 +2479,128 @@ export class TieredAgentRunner {
     goal: string,
     opts: { startWithPlan?: boolean; signal?: AbortSignal; hasConfirmationHandler?: boolean } = {}
   ): Promise<TieredRunResult> {
-    if (!goal || !goal.trim()) {
+    if (!goal?.trim()) {
       throw new Error("Goal must be a non-empty string.");
     }
+    if (this.config.traceFilePath) {
+      try {
+        fs.mkdirSync(path.dirname(this.config.traceFilePath), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          this.config.traceFilePath,
+          `${JSON.stringify({
+            type: "run_start",
+            ts: new Date().toISOString(),
+            goal: safeSliceUtf16(goal.trim(), 240),
+            frontierOnly: this.config.frontierOnly,
+            autoObserveAfterAction: this.config.autoObserveAfterAction,
+            fastModel: this.config.fast.model,
+            frontierModel: this.config.frontier.model,
+            effort: this.config.frontier.effort ?? this.config.fast.effort ?? null,
+            maxSteps: this.config.maxSteps ?? null,
+            maxDurationMs: this.config.maxDurationMs ?? null
+          })}\n`,
+          { encoding: "utf8", mode: 0o600 }
+        );
+      } catch {
+        // non-fatal
+      }
+    }
+    const runStartMs = Date.now();
+    const maxDurationMs = this.config.maxDurationMs;
+    const runDeadlineMs = maxDurationMs !== undefined ? runStartMs + maxDurationMs : undefined;
+    const runAbortController = new AbortController();
+    let timedOut = false;
+    const onCallerAbort = () => {
+      if (!runAbortController.signal.aborted) {
+        runAbortController.abort();
+      }
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        runAbortController.abort();
+      } else {
+        opts.signal.addEventListener("abort", onCallerAbort, { once: true });
+      }
+    }
+    let deadlineTimer: NodeJS.Timeout | undefined;
+    if (maxDurationMs !== undefined) {
+      deadlineTimer = setTimeout(() => {
+        timedOut = true;
+        if (!runAbortController.signal.aborted) {
+          runAbortController.abort();
+        }
+      }, maxDurationMs);
+      deadlineTimer.unref();
+    }
+    const isTimeLimitReached = (): boolean => timedOut || (runDeadlineMs !== undefined && Date.now() >= runDeadlineMs);
+    try {
+      return await this.runInternal(goal, opts, {
+        runStartMs,
+        maxDurationMs,
+        runSignal: runAbortController.signal,
+        isTimeLimitReached
+      });
+    } finally {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      opts.signal?.removeEventListener("abort", onCallerAbort);
+      try {
+        await this.backend.dispose?.();
+      } catch {
+        // Never mask run completion or error on cleanup
+      }
+    }
+  }
+
+  private async runInternal(
+    goal: string,
+    opts: { startWithPlan?: boolean; signal?: AbortSignal; hasConfirmationHandler?: boolean },
+    deadlineCtx: {
+      runStartMs: number;
+      maxDurationMs: number | undefined;
+      runSignal: AbortSignal;
+      isTimeLimitReached: () => boolean;
+    }
+  ): Promise<TieredRunResult> {
+    const { runStartMs, maxDurationMs, runSignal, isTimeLimitReached } = deadlineCtx;
 
     const tracker = new TierUsageTracker(this.config.frontierWeightRatio);
     const stepLogs: RunStepLog[] = [];
     let taskId: number | undefined;
+    let lastAssistantNote = "";
+    let lastExecutedToolsSummary = "";
+    const buildHonestIncompleteSummary = (prefix: string): string => {
+      const extras: string[] = [];
+      if (lastAssistantNote) {
+        extras.push(`Latest note: ${safeSliceUtf16(lastAssistantNote, 260)}`);
+      }
+      if (lastExecutedToolsSummary) {
+        extras.push(`Last unverified action(s): ${lastExecutedToolsSummary}`);
+      }
+      return extras.length > 0 ? `${prefix} ${extras.join(" | ")}` : prefix;
+    };
+
+    const finishDueToTimeLimit = async (): Promise<TieredRunResult> => {
+      const elapsedMs = Date.now() - runStartMs;
+      await this.updateTaskStateSafe(taskId, "queued", opts.signal);
+      this.appendTraceLine({
+        type: "run_end",
+        completed: false,
+        totalSteps: stepLogs.length,
+        reason: "time_limit",
+        elapsedMs,
+        maxDurationMs
+      });
+      return {
+        completed: false,
+        summary: buildHonestIncompleteSummary(
+          `Reached time limit (${formatRunDurationLabel(maxDurationMs ?? elapsedMs)}) after ${stepLogs.length} step(s) without completion.`
+        ),
+        steps: stepLogs,
+        usage: tracker.summary(),
+        taskId
+      };
+    };
+
     if (this.store) {
       try {
         // Use surrogate-safe UTF-16 slice so emojis at char 120 never split surrogates (P3-1)
@@ -2025,7 +2632,7 @@ export class TieredAgentRunner {
     let commandKeyHeld = false;
     if (this.checkHeldKeys) {
       try {
-        commandKeyHeld = await this.checkHeldKeys(opts.signal);
+        commandKeyHeld = await this.checkHeldKeys(runSignal);
       } catch {
         // Fail closed: if safety.status cannot be read, assume Command may be held so fast tier
         // escalates delete/backspace/q to frontier instead of risking an unintended shortcut (R22 #16)
@@ -2035,6 +2642,9 @@ export class TieredAgentRunner {
     const checkpointHistory: string[] = [];
     // Track revision- and PID-keyed AX element labels per sessionKey (R23 #2, R24 #5, #6)
     const axStateBySession = new Map<string, AxSessionSnapshotState>();
+    const lastAxBaselineTextLenByPid = new Map<number, number>();
+    let lastObservedAxSessionKey: string | undefined;
+    let lastObservedAxPid: number | null = null;
     const getAxStateForSession = (sessionKey: unknown): AxSessionSnapshotState => {
       const k = typeof sessionKey === "string" ? sessionKey : "";
       let st = axStateBySession.get(k);
@@ -2043,6 +2653,156 @@ export class TieredAgentRunner {
         axStateBySession.set(k, st);
       }
       return st;
+    };
+
+    const AUTO_OBSERVE_ACTION_TOOLS = new Set([
+      "ax_action",
+      "input_click",
+      "input_type",
+      "input_key",
+      "input_scroll",
+      "input_drag",
+      "run_script",
+      "app_activate"
+    ]);
+
+    const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> =>
+      new Promise((resolve) => {
+        if (signal?.aborted || ms <= 0) {
+          resolve();
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        timer.unref();
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+
+    const runBoundedAxObserve = async (
+      actedTool: RouterToolCall,
+      signal?: AbortSignal
+    ): Promise<RouterContentBlock | null> => {
+      const budgetMs = 900;
+      const obsStart = Date.now();
+      const targetSessionKey =
+        typeof actedTool.arguments.sessionKey === "string" ? actedTool.arguments.sessionKey : lastObservedAxSessionKey;
+      const actedPid =
+        typeof actedTool.arguments.pid === "number" && Number.isFinite(actedTool.arguments.pid)
+          ? actedTool.arguments.pid
+          : lastObservedAxPid;
+      const isAppSwitch = actedTool.name === "app_activate";
+      const axArgs: Record<string, unknown> = {
+        diffOnly: !isAppSwitch,
+        maxWidth: activeCoordSpace?.maxWidth ?? 1440,
+        ...(targetSessionKey ? { sessionKey: targetSessionKey } : {}),
+        ...(isAppSwitch && typeof actedTool.arguments.app === "string" && actedTool.arguments.app.trim()
+          ? { appName: actedTool.arguments.app.trim() }
+          : !isAppSwitch && actedPid !== null
+            ? { pid: actedPid }
+            : {})
+      };
+
+      const fetchOnce = async (callArgs: Record<string, unknown>, remainingMs: number) => {
+        if (remainingMs <= 40 || signal?.aborted) return { timedOut: true as const };
+        const obsController = new AbortController();
+        const onParentAbort = () => obsController.abort();
+        signal?.addEventListener("abort", onParentAbort, { once: true });
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          obsController.abort();
+        }, remainingMs);
+        timer.unref();
+        try {
+          const blocks = await this.executeTool("ax_snapshot", callArgs, obsController.signal);
+          return { timedOut: false as const, blocks };
+        } catch (err) {
+          return {
+            timedOut,
+            error: err instanceof Error ? err.message : String(err)
+          };
+        } finally {
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onParentAbort);
+        }
+      };
+
+      // Brief settle pause so macOS commits focus/UI changes before the first read
+      await sleepWithAbort(90, signal);
+      const rem1 = budgetMs - (Date.now() - obsStart);
+      const read1 = await fetchOnce(axArgs, rem1);
+      if ("blocks" in read1 && read1.blocks) {
+        const parsed1 = parseAxSnapshotBlocks(read1.blocks, axArgs.diffOnly === true);
+        if (parsed1.parsedOk) {
+          applyAxSnapshotToSessionState(getAxStateForSession(targetSessionKey), parsed1);
+          if (parsed1.pid !== null) lastObservedAxPid = parsed1.pid;
+          if (targetSessionKey !== undefined) lastObservedAxSessionKey = targetSessionKey;
+        }
+        const baselineLen1 = parsed1.pid !== null ? lastAxBaselineTextLenByPid.get(parsed1.pid) : undefined;
+        let compacted = compactAxSnapshotBlocksForModel(read1.blocks, 14_000, baselineLen1);
+        if (compacted.isBaseline && compacted.pid !== null) {
+          lastAxBaselineTextLenByPid.set(compacted.pid, compacted.textLen);
+        }
+        let settled = true;
+        // If the first read was fast (<280 ms) and we still have plenty of budget, check once more after 110 ms
+        // so rapidly animating UIs settle cleanly without exceeding the 900 ms hard cap.
+        const elapsedAfter1 = Date.now() - obsStart;
+        if (elapsedAfter1 < 350 && budgetMs - elapsedAfter1 > 220 && !signal?.aborted) {
+          await sleepWithAbort(110, signal);
+          const read2 = await fetchOnce({ ...axArgs, diffOnly: true }, budgetMs - (Date.now() - obsStart));
+          if ("blocks" in read2 && read2.blocks) {
+            const parsed2 = parseAxSnapshotBlocks(read2.blocks, true);
+            if (parsed2.parsedOk) {
+              applyAxSnapshotToSessionState(getAxStateForSession(targetSessionKey), parsed2);
+              if (parsed2.pid !== null) lastObservedAxPid = parsed2.pid;
+            }
+            const baselineLen2 = parsed2.pid !== null ? lastAxBaselineTextLenByPid.get(parsed2.pid) : undefined;
+            const compacted2 = compactAxSnapshotBlocksForModel(read2.blocks, 14_000, baselineLen2);
+            const changedBetweenReads =
+              compacted2.textPresentation !== compacted.textPresentation &&
+              parsed2.upsertedElements.size + parsed2.removedIds.size > 0;
+            if (changedBetweenReads) {
+              compacted = compacted2;
+              settled = false;
+            }
+          }
+        }
+        const frontmostAppChanged =
+          !isAppSwitch && actedPid !== null && compacted.pid !== null && compacted.pid !== actedPid;
+        return {
+          type: "text",
+          text: JSON.stringify({
+            postActionObservation: {
+              settled,
+              elapsedMs: Date.now() - obsStart,
+              ...(frontmostAppChanged ? { frontmostAppChanged: true, previousPid: actedPid } : {}),
+              appName: compacted.appName,
+              pid: compacted.pid,
+              revision: compacted.revision,
+              isBaseline: compacted.isBaseline,
+              ...(compacted.diffOversized ? { diffOversized: true } : {}),
+              textPresentation: compacted.textPresentation
+            }
+          })
+        };
+      }
+      return {
+        type: "text",
+        text: JSON.stringify({
+          postActionObservation: {
+            settled: false,
+            timedOut: read1.timedOut === true,
+            elapsedMs: Date.now() - obsStart,
+            note: "Auto-observation skipped after budget/error; action itself succeeded. Call ax_snapshot or screen_capture explicitly if needed."
+          }
+        })
+      };
     };
     let consecutiveFailures = 0;
     let consecutiveFrontierNoToolTurns = 0;
@@ -2053,8 +2813,110 @@ export class TieredAgentRunner {
     let outcomeUnknown = false;
     let hasSafetyInterrupt = false;
     let turnsSinceCompact = 0;
+    // Track active observation picture coordinate space so clicks/moves/drags/scrolls never silently
+    // drift by ~29% when screen_capture(maxWidth:1024) is followed by input_click without maxWidth.
+    let activeCoordSpace: { maxWidth: number; displayId?: number } | null = null;
+    const applyObservedCoordSpace = (toolName: string, args: Record<string, unknown>): Record<string, unknown> => {
+      if (!activeCoordSpace) {
+        return args;
+      }
+      const needsWidthSync = activeCoordSpace.maxWidth !== 1440 && args.maxWidth === undefined;
+      const needsDisplaySync = activeCoordSpace.displayId !== undefined && args.displayId === undefined;
+      if (!needsWidthSync && !needsDisplaySync) {
+        return args;
+      }
+      const needsCoordSpace =
+        (toolName === "input_click" && typeof args.x === "number" && typeof args.y === "number") ||
+        (toolName === "input_move" &&
+          args.relative !== true &&
+          typeof args.x === "number" &&
+          typeof args.y === "number") ||
+        toolName === "input_drag" ||
+        (toolName === "input_scroll" && typeof args.x === "number" && typeof args.y === "number") ||
+        toolName === "overlay_draw" ||
+        (toolName === "run_script" && args.dryRun !== true);
+      if (!needsCoordSpace) {
+        return args;
+      }
+      const next: Record<string, unknown> = { ...args };
+      if (needsWidthSync) {
+        next.maxWidth = activeCoordSpace.maxWidth;
+      }
+      if (needsDisplaySync) {
+        next.displayId = activeCoordSpace.displayId;
+      }
+      return next;
+    };
+    // Cross-step recent pointer click history (applies to BOTH fast and frontier tiers and survives
+    // interleaved screen_capture / ax_snapshot turns so the agent NEVER gets stuck clicking the same dead spot!).
+    const recentClickHistory: Array<{ step: number; bucket: string; x: number; y: number }> = [];
+    const extractClickPointsFromTool = (
+      toolName: string,
+      args: Record<string, unknown>
+    ): Array<{ x: number; y: number }> => {
+      if (
+        toolName === "input_click" &&
+        typeof args.x === "number" &&
+        Number.isFinite(args.x) &&
+        typeof args.y === "number" &&
+        Number.isFinite(args.y)
+      ) {
+        return [{ x: args.x, y: args.y }];
+      }
+      if (toolName === "run_script" && typeof args.script === "string" && args.dryRun !== true) {
+        const pts: Array<{ x: number; y: number }> = [];
+        for (const rawLine of args.script.split(DSL_NEWLINE_REGEX)) {
+          const toks = tokenizeScriptLine(rawLine.trim());
+          if (!toks || toks.length < 2) continue;
+          const verb = toks[0].toLowerCase();
+          if (
+            verb === "click" ||
+            verb === "left_click" ||
+            verb === "right_click" ||
+            verb === "double_click" ||
+            verb === "triple_click" ||
+            verb === "middle_click"
+          ) {
+            for (const tok of toks.slice(1)) {
+              const m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(tok);
+              if (m) {
+                const px = Number(m[1]);
+                const py = Number(m[2]);
+                if (Number.isFinite(px) && Number.isFinite(py)) pts.push({ x: px, y: py });
+              }
+            }
+          }
+        }
+        return pts;
+      }
+      return [];
+    };
+    const clickBucketKey = (x: number, y: number): string => `${Math.round(x / 18)},${Math.round(y / 18)}`;
 
-    for (let step = 1; step <= this.config.maxSteps; step++) {
+    // Stall / no-progress loop detectors so fast tier never spins 15+ steps repeating clicks, scrolls, or screenshots.
+    let lastScreenshotHash: string | null = null;
+    let mutatedSinceLastScreenshot = false;
+    let consecutiveUnchangedCapturesAfterAction = 0;
+    let consecutiveReadOnlyFastSteps = 0;
+    let consecutiveScreenCaptureOnlyFastSteps = 0;
+    let lastFastSingleActionTool: string | null = null;
+    let consecutiveSameFastActionSteps = 0;
+    let lastFastClickBucket: string | null = null;
+    let consecutiveSameFastClickSteps = 0;
+    let consecutiveScrollStepsAnyTier = 0;
+    let sentScrollNudgeForCurrentStreak = false;
+    const resetFastStallCounters = () => {
+      consecutiveUnchangedCapturesAfterAction = 0;
+      consecutiveReadOnlyFastSteps = 0;
+      consecutiveScreenCaptureOnlyFastSteps = 0;
+      lastFastSingleActionTool = null;
+      consecutiveSameFastActionSteps = 0;
+      lastFastClickBucket = null;
+      consecutiveSameFastClickSteps = 0;
+    };
+
+    for (let step = 1; this.config.maxSteps === undefined || step <= this.config.maxSteps; step++) {
+      const stepStartMs = Date.now();
       if (opts.signal?.aborted) {
         await this.updateTaskStateSafe(taskId, "queued");
         return {
@@ -2065,13 +2927,22 @@ export class TieredAgentRunner {
           taskId
         };
       }
+      if (isTimeLimitReached()) {
+        return await finishDueToTimeLimit();
+      }
 
       const pruned = pruneContextImages(messages, this.config.maxImagesInContext);
       tracker.recordPrunedImages(pruned);
 
       const decision = classifyStep({
         instruction: step === 1 ? goal : undefined,
-        phase: !hasActivePlan ? "plan" : pendingFinishVerification ? "verify" : forceFrontierReason ? "recover" : "execute",
+        phase: !hasActivePlan
+          ? "plan"
+          : pendingFinishVerification
+            ? "verify"
+            : forceFrontierReason
+              ? "recover"
+              : "execute",
         consecutiveFailures,
         maxFastRetries: this.config.maxFastRetries,
         hasActivePlan,
@@ -2095,25 +2966,39 @@ export class TieredAgentRunner {
         step,
         maxSteps: this.config.maxSteps,
         tier,
-        label: !hasActivePlan ? "Planning steps…" : pendingFinishVerification ? "Verifying result…" : "Thinking…"
+        label: !hasActivePlan
+          ? "Planning steps…"
+          : pendingFinishVerification
+            ? "Verifying result…"
+            : forceFrontierReason
+              ? "Re-evaluating plan…"
+              : "Thinking…"
       });
 
       const systemPrompt =
         tier === "frontier"
           ? [
               "You are the FRONTIER planner/recovery model for Freefall macOS desktop automation.",
+              "Start by inspecting the target app via ax_snapshot(appName:...) — macOS Accessibility works on both native and Electron/Chromium apps and exposes exact clickable #elementIDs and coordinates; take a screen_capture only when visual layout is needed.",
+              "Prefer ax_action (press/focus/setValue) over raw coordinate clicks whenever an element exists in the AX tree. Use open_url to navigate to http/https URLs instead of cmd+l + typing.",
+              "Before typing text, verify an editable input field is actually focused (typing into unfocused web views triggers app shortcuts). For short predictable sequences inside an already-focused field (such as type + key return), batch them in run_script; use waitMs on screen_capture when waiting for a page to load.",
+              "Avoid repetitive small scroll loops: use cmd+f (Find), ax_snapshot text search, Page Down, or larger pixel dy (e.g. dy:-900) instead.",
               "Call set_plan to record or update the active step-by-step plan (preserved verbatim across context compaction; once set_plan is used, only set_plan updates the plan).",
-              "Create a crisp step-by-step plan or recover from unexpected UI state, then hand routine UI steps to the fast executor.",
-              "Prefer ax_snapshot(diffOnly:true) + ax_action + batched run_script. ONLY call finish_task after verifying the goal is actually achieved."
+              "For coordinate tools (input_click, input_move, input_drag, input_scroll), match the fullPictureWidth (maxWidth, default 1440) of your last capture. For input_scroll, pass x and y over the scrollable pane.",
+              "Keep output concise for speed: set text to null on routine steps, and write one short sentence only when recording discovered state, changing plan, or reporting an error/unexpected side effect.",
+              "ONLY call finish_task after verifying the goal is actually achieved."
             ].join(" ")
           : [
               "You are the FAST routine UI executor for Freefall macOS desktop automation.",
-              "Execute concrete planned steps using ax_snapshot(diffOnly:true), ax_action, and run_script (use maxWidth:1024 if a screenshot is needed).",
-              "If UI state is unexpected, ambiguous, destructive, interrupted, or fails, call escalate_to_planner immediately. Call finish_task only once verified complete."
+              "Execute concrete planned steps using ax_snapshot(diffOnly:true), ax_action, open_url, and short predictable run_script batches (use maxWidth:1024 if a screenshot is needed, and pass matching maxWidth on coordinate tools).",
+              "Verify an editable input is focused before typing. For input_scroll, pass x and y over the scrollable pane and use large pixel deltas (e.g. dy:-700) or cmd+f instead of tiny incremental scrolls.",
+              "Keep text null on routine steps for speed. Never repeat blind clicks, scrolls, or screenshots when the screen is not changing — inspect with ax_snapshot or call escalate_to_planner immediately if UI state is unexpected, ambiguous, destructive, interrupted, or fails. Call finish_task only once verified complete."
             ].join(" ");
 
       const estIn = estimateMessagesInputTokens(systemPrompt, messages, this.tools, spec.provider);
       let resp: ModelTurnResponse;
+      const modelStartMs = Date.now();
+      let modelMs = 0;
       try {
         resp = await this.backend.complete(
           tier,
@@ -2124,11 +3009,16 @@ export class TieredAgentRunner {
             tools: this.tools,
             maxTokens: spec.maxTokens ?? (tier === "frontier" ? 4096 : 1536)
           },
-          opts.signal
+          runSignal
         );
+        modelMs = Date.now() - modelStartMs;
       } catch (err) {
+        if (!opts.signal?.aborted && isTimeLimitReached()) {
+          return await finishDueToTimeLimit();
+        }
+        modelMs = Date.now() - modelStartMs;
         const msg = err instanceof Error ? err.message : String(err);
-        stepLogs.push({
+        const errLog: RunStepLog = {
           step,
           tier,
           model: spec.model,
@@ -2136,8 +3026,13 @@ export class TieredAgentRunner {
           toolCalls: [],
           error: msg,
           inputTokens: estIn,
-          outputTokens: 0
-        });
+          outputTokens: 0,
+          wallMs: Date.now() - stepStartMs,
+          modelMs,
+          toolMs: 0
+        };
+        stepLogs.push(errLog);
+        this.appendTraceLine({ type: "step", ...errLog });
         tracker.recordStep(tier, estIn, 0);
         if (tier === "fast") {
           consecutiveFailures += 1;
@@ -2156,9 +3051,7 @@ export class TieredAgentRunner {
       }
 
       const inTok = resp.usage?.inputTokens ?? estIn;
-      const outTok =
-        resp.usage?.outputTokens ??
-        estimateTextTokens((resp.text ?? "") + JSON.stringify(resp.toolCalls));
+      const outTok = resp.usage?.outputTokens ?? estimateTextTokens((resp.text ?? "") + JSON.stringify(resp.toolCalls));
       tracker.recordStep(tier, inTok, outTok);
 
       const logEntry: RunStepLog = {
@@ -2167,9 +3060,21 @@ export class TieredAgentRunner {
         model: spec.model,
         reasons,
         toolCalls: resp.toolCalls.map((tc) => tc.name),
+        argSummaries: resp.toolCalls.map((tc) => summarizeToolCallForLog(tc)),
         stopReason: resp.stopReason,
         inputTokens: inTok,
-        outputTokens: outTok
+        outputTokens: outTok,
+        textChars: resp.text ? resp.text.trim().length : 0,
+        modelMs,
+        toolMs: 0,
+        ...(typeof resp.innerTurns === "number" ? { innerTurns: resp.innerTurns } : {}),
+        ...(typeof resp.usage?.cacheReadInputTokens === "number"
+          ? { cacheReadInputTokens: resp.usage.cacheReadInputTokens }
+          : {}),
+        ...(typeof resp.usage?.cacheCreationInputTokens === "number"
+          ? { cacheCreationInputTokens: resp.usage.cacheCreationInputTokens }
+          : {}),
+        ...(resp.sessionRestartReason ? { sessionRestartReason: resp.sessionRestartReason } : {})
       };
       stepLogs.push(logEntry);
 
@@ -2189,9 +3094,7 @@ export class TieredAgentRunner {
       }
 
       const isNonExecutableStop =
-        resp.stopReason === "max_tokens" ||
-        resp.stopReason === "pause_turn" ||
-        resp.stopReason === "other";
+        resp.stopReason === "max_tokens" || resp.stopReason === "pause_turn" || resp.stopReason === "other";
       if (isNonExecutableStop) {
         const label = resp.rawStopReason || resp.stopReason;
         logEntry.error = `Model reply stopped with '${label}'; discarding any partial tool calls.`;
@@ -2202,7 +3105,12 @@ export class TieredAgentRunner {
           tracker.recordEscalation();
           messages.push({
             role: "user",
-            content: [{ type: "text", text: `Previous fast reply stopped with '${label}' and was discarded; please issue a concise valid next action.` }]
+            content: [
+              {
+                type: "text",
+                text: `Previous fast reply stopped with '${label}' and was discarded; please issue a concise valid next action.`
+              }
+            ]
           });
           continue;
         }
@@ -2218,6 +3126,9 @@ export class TieredAgentRunner {
 
       // Trim whitespace-only text before appending so Anthropic never receives invalid whitespace-only text blocks (R19 #5)
       const trimmedRespText = resp.text?.trim() ?? "";
+      if (trimmedRespText) {
+        lastAssistantNote = trimmedRespText;
+      }
       messages.push({
         role: "assistant",
         content: trimmedRespText ? [{ type: "text", text: trimmedRespText }] : [],
@@ -2233,7 +3144,9 @@ export class TieredAgentRunner {
         if (trimmedRespText) {
           if (activePlan !== null) {
             const remarkText =
-              trimmedRespText.length > 4000 ? `${safeSliceUtf16(trimmedRespText, 3984)}\n...[truncated]` : trimmedRespText;
+              trimmedRespText.length > 4000
+                ? `${safeSliceUtf16(trimmedRespText, 3984)}\n...[truncated]`
+                : trimmedRespText;
             frontierRemarks.push({ step, text: remarkText });
             if (frontierRemarks.length > MAX_FRONTIER_REMARKS) {
               frontierRemarks.shift();
@@ -2320,12 +3233,32 @@ export class TieredAgentRunner {
       consecutiveFrontierNoToolTurns = 0;
       let stepHadFailure = false;
       let batchAbortedReason: string | null = null;
+      let batchAbortAllowsTrailingCapture = false;
       let finishedSummary: string | null = null;
+      const executedStepTools: RouterToolCall[] = [];
+      let stepToolMs = 0;
+      let lastMutatingActionTool: RouterToolCall | null = null;
+      let lastMutatingToolMessageIdx = -1;
+      let observedExplicitlyAfterMutation = false;
+      let mutatedInThisBatch = false;
 
-      for (const tc of resp.toolCalls) {
+      for (const rawTc of resp.toolCalls) {
+        // Canonicalize Skydive DSL aliases ONCE before risk inspection, repeat-click tracking, and execution
+        const tc: RouterToolCall =
+          rawTc.name === "run_script" && typeof rawTc.arguments.script === "string"
+            ? { ...rawTc, arguments: { ...rawTc.arguments, script: canonicalizeSkydiveScript(rawTc.arguments.script) } }
+            : rawTc;
+        if (!opts.signal?.aborted && isTimeLimitReached()) {
+          logEntry.toolMs = stepToolMs;
+          logEntry.wallMs = Date.now() - stepStartMs;
+          this.appendTraceLine({ type: "step", ...logEntry });
+          return await finishDueToTimeLimit();
+        }
         // Once any call in the batch signals escalation, error, interrupt, outcomeUnknown, or malformed args,
         // STOP executing remaining desktop actions and emit skipped tool results for valid history (P1-2)!
-        if (batchAbortedReason !== null) {
+        // Exception: after an ordinary non-interrupt tool error, allow a trailing read-only `screen_capture`
+        // so the model immediately sees current state instead of burning an extra screenshot-only turn.
+        if (batchAbortedReason !== null && !(batchAbortAllowsTrailingCapture && tc.name === "screen_capture")) {
           messages.push({
             role: "tool",
             toolCallId: tc.id,
@@ -2432,7 +3365,16 @@ export class TieredAgentRunner {
               role: "tool",
               toolCallId: tc.id,
               toolName: tc.name,
-              content: [{ type: "text", text: JSON.stringify({ error: logEntry.error, maxChars: MAX_PLAN_CHARS, receivedChars: planText.length }) }]
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    error: logEntry.error,
+                    maxChars: MAX_PLAN_CHARS,
+                    receivedChars: planText.length
+                  })
+                }
+              ]
             });
             continue;
           }
@@ -2451,7 +3393,14 @@ export class TieredAgentRunner {
         // Pre-execution risk & safety gate: prevents fast tier from clearing interrupts, approving confirmations,
         // or running destructive actions / held-command chords / destructive AX button presses without frontier oversight (P2-2, P2-5, R15 #3, R23 #2, R24 #5, #6)!
         const sessionAxState = tc.name === "ax_action" ? getAxStateForSession(tc.arguments.sessionKey) : undefined;
-        const riskReason = inspectToolCallRisk(tc, tier, highRiskGoal, opts.hasConfirmationHandler === true, commandKeyHeld, sessionAxState);
+        const riskReason = inspectToolCallRisk(
+          tc,
+          tier,
+          highRiskGoal,
+          opts.hasConfirmationHandler === true,
+          commandKeyHeld,
+          sessionAxState
+        );
         if (riskReason) {
           if (tier === "fast") {
             forceFrontierReason = riskReason;
@@ -2471,12 +3420,146 @@ export class TieredAgentRunner {
           continue;
         }
 
+        // All-tier human approval gate for destructive/sensitive actions (protects frontier & --frontier-only HUD runs!)
+        if (this.config.requireHumanApprovalForDestructive || this.requestHumanApproval) {
+          const destructive = inspectDestructiveActionForApproval(tc, commandKeyHeld, sessionAxState);
+          if (destructive) {
+            if (!this.requestHumanApproval) {
+              const denyMsg = `Blocked destructive/sensitive action (${destructive.summary}) — explicit human approval is required and no interactive approver is attached.`;
+              stepHadFailure = true;
+              logEntry.error = denyMsg;
+              batchAbortedReason = denyMsg;
+              batchAbortAllowsTrailingCapture = false;
+              messages.push({
+                role: "tool",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ ok: false, blocked: true, humanApprovalRequired: true, reason: denyMsg })
+                  }
+                ]
+              });
+              continue;
+            }
+            this.onProgress?.({
+              type: "approval_needed",
+              step,
+              maxSteps: this.config.maxSteps,
+              tier,
+              tool: tc.name,
+              label: destructive.summary
+            });
+            let approval: { approved: boolean; reason?: string };
+            try {
+              approval = await this.requestHumanApproval(
+                { tool: tc.name, reason: destructive.reason, summary: destructive.summary },
+                runSignal
+              );
+            } catch (err) {
+              approval = { approved: false, reason: err instanceof Error ? err.message : String(err) };
+            }
+            if (!approval.approved) {
+              const denyMsg = `User denied destructive action (${destructive.summary}): ${approval.reason || "Cancelled"}. Do NOT retry or bypass without user permission.`;
+              stepHadFailure = true;
+              logEntry.error = denyMsg;
+              batchAbortedReason = denyMsg;
+              batchAbortAllowsTrailingCapture = false;
+              messages.push({
+                role: "tool",
+                toolCallId: tc.id,
+                toolName: tc.name,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({ ok: false, blocked: true, userDenied: true, reason: denyMsg })
+                  }
+                ]
+              });
+              continue;
+            }
+          }
+        }
+
         try {
-          this.onToolExecuted?.({ tier, name: tc.name, arguments: tc.arguments, commandKeyHeld });
+          let effectiveArgs = applyObservedCoordSpace(tc.name, tc.arguments);
+          // Enforce typing focus guard during autonomous runs (unless caller explicitly sets allowUnfocused: true)
+          if (
+            (tc.name === "input_type" || (tc.name === "run_script" && effectiveArgs.dryRun !== true)) &&
+            effectiveArgs.allowUnfocused !== true &&
+            effectiveArgs.requireEditableFocus === undefined
+          ) {
+            effectiveArgs = { ...effectiveArgs, requireEditableFocus: true };
+          }
+          // When `screen_capture` follows a mutating tool in the same batch, pause 120ms and request
+          // a fresh frame (maxFrameAgeMs: 100) so the screenshot never predates the action!
+          if (tc.name === "screen_capture" && mutatedInThisBatch) {
+            await sleepWithAbort(120, runSignal);
+            if (effectiveArgs.maxFrameAgeMs === undefined) {
+              effectiveArgs = { ...effectiveArgs, maxFrameAgeMs: 100 };
+            }
+          }
+
+          // Cross-step repeat-click circuit breaker (BOTH fast and frontier tiers!):
+          // Prune entries older than 6 steps so legitimately revisiting a spot much later is allowed,
+          // while preventing stuck click -> screenshot -> same-click loops on dead coordinates.
+          while (recentClickHistory.length > 0 && step - recentClickHistory[0].step > 6) {
+            recentClickHistory.shift();
+          }
+          const plannedClicks = extractClickPointsFromTool(tc.name, effectiveArgs);
+          let blockedRepeatClick: { x: number; y: number; priorCount: number } | null = null;
+          let warnedRepeatClick: { x: number; y: number; totalCount: number } | null = null;
+          for (const pt of plannedClicks) {
+            const b = clickBucketKey(pt.x, pt.y);
+            const priorCount = recentClickHistory.filter((h) => h.bucket === b).length;
+            if (priorCount >= 2) {
+              blockedRepeatClick = { x: Math.round(pt.x), y: Math.round(pt.y), priorCount };
+              break;
+            }
+            if (priorCount === 1) {
+              warnedRepeatClick = { x: Math.round(pt.x), y: Math.round(pt.y), totalCount: priorCount + 1 };
+            }
+          }
+          if (blockedRepeatClick) {
+            const blockMsg =
+              `Blocked repeated click near (${blockedRepeatClick.x}, ${blockedRepeatClick.y}) — already clicked this exact area ${blockedRepeatClick.priorCount} times in the last 6 steps without progress. ` +
+              "Do NOT click these coordinates again: inspect clickable controls with ax_snapshot and use ax_action, use keyboard navigation/shortcuts (e.g. cmd+f, cmd+k, tab, return), or pick a clearly different target.";
+            this.onProgress?.({
+              type: "action",
+              step,
+              maxSteps: this.config.maxSteps,
+              tier,
+              tool: "escalate_to_planner",
+              label: "Blocked repeat click — switching approach…"
+            });
+            if (tier === "fast") {
+              forceFrontierReason = blockMsg;
+              logEntry.escalated = blockMsg;
+              tracker.recordEscalation();
+            } else {
+              logEntry.error = blockMsg;
+            }
+            batchAbortedReason = blockMsg;
+            messages.push({
+              role: "tool",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({ ok: false, blocked: true, repeatedClickBlocked: true, error: blockMsg })
+                }
+              ]
+            });
+            continue;
+          }
+
+          this.onToolExecuted?.({ tier, name: tc.name, arguments: effectiveArgs, commandKeyHeld });
           const resolvedForUi =
             tc.name === "ax_action" && sessionAxState
               ? (() => {
-                  const r = resolveAxElementForAction(sessionAxState, tc.arguments);
+                  const r = resolveAxElementForAction(sessionAxState, effectiveArgs);
                   return r.ok ? r.label : undefined;
                 })()
               : undefined;
@@ -2486,21 +3569,122 @@ export class TieredAgentRunner {
             maxSteps: this.config.maxSteps,
             tier,
             tool: tc.name,
-            label: describeToolActionForHumans(tc.name, tc.arguments, resolvedForUi)
+            label: describeToolActionForHumans(tc.name, effectiveArgs, resolvedForUi)
           });
-          const blocks = await this.executeTool(tc.name, tc.arguments, opts.signal);
-          commandKeyHeld = updateCommandHeldState(tc, commandKeyHeld);
+          const toolCallStartMs = Date.now();
+          const blocks = await this.executeTool(tc.name, effectiveArgs, runSignal);
+          stepToolMs += Date.now() - toolCallStartMs;
+          for (const pt of plannedClicks) {
+            recentClickHistory.push({ step, bucket: clickBucketKey(pt.x, pt.y), x: pt.x, y: pt.y });
+            if (recentClickHistory.length > 24) recentClickHistory.shift();
+          }
+          executedStepTools.push({ ...tc, arguments: effectiveArgs });
+          commandKeyHeld = updateCommandHeldState({ ...tc, arguments: effectiveArgs }, commandKeyHeld);
+          let toolMessageBlocks: RouterContentBlock[] = [...blocks];
           if (tc.name === "ax_snapshot") {
-            const parsedSnap = parseAxSnapshotBlocks(blocks, tc.arguments.diffOnly === true);
+            const parsedSnap = parseAxSnapshotBlocks(blocks, effectiveArgs.diffOnly === true);
             if (parsedSnap.parsedOk) {
-              applyAxSnapshotToSessionState(getAxStateForSession(tc.arguments.sessionKey), parsedSnap);
+              applyAxSnapshotToSessionState(getAxStateForSession(effectiveArgs.sessionKey), parsedSnap);
+              if (parsedSnap.pid !== null) lastObservedAxPid = parsedSnap.pid;
+              if (typeof effectiveArgs.sessionKey === "string") lastObservedAxSessionKey = effectiveArgs.sessionKey;
+            }
+            const baselineLen = parsedSnap.pid !== null ? lastAxBaselineTextLenByPid.get(parsedSnap.pid) : undefined;
+            const compacted = compactAxSnapshotBlocksForModel(blocks, this.config.axMaxCharsForModel, baselineLen);
+            if (compacted.isBaseline && compacted.pid !== null) {
+              lastAxBaselineTextLenByPid.set(compacted.pid, compacted.textLen);
+            }
+            toolMessageBlocks = [...compacted.blocks];
+            const axMaxW =
+              typeof effectiveArgs.maxWidth === "number" && Number.isFinite(effectiveArgs.maxWidth)
+                ? effectiveArgs.maxWidth
+                : 1440;
+            activeCoordSpace = { maxWidth: axMaxW };
+            observedExplicitlyAfterMutation = true;
+          } else if (tc.name === "screen_list_windows") {
+            toolMessageBlocks = compactWindowListBlocksForModel(blocks);
+          } else if (tc.name === "screen_capture") {
+            observedExplicitlyAfterMutation = true;
+            let capturedWidth: number | undefined;
+            let capturedDisplayId: number | undefined;
+            for (const b of blocks) {
+              if (b.type === "text" && b.text) {
+                try {
+                  const parsed = JSON.parse(b.text) as Record<string, unknown>;
+                  if (typeof parsed.fullPictureWidth === "number" && Number.isFinite(parsed.fullPictureWidth)) {
+                    capturedWidth = parsed.fullPictureWidth;
+                  }
+                  if (typeof parsed.displayId === "number" && Number.isFinite(parsed.displayId)) {
+                    capturedDisplayId = parsed.displayId;
+                  }
+                  if (typeof parsed.frameAgeMs === "number" && Number.isFinite(parsed.frameAgeMs)) {
+                    logEntry.frameAgeMs = parsed.frameAgeMs;
+                  }
+                } catch {
+                  // ignore non-JSON text block
+                }
+              }
+            }
+            if (
+              capturedWidth === undefined &&
+              typeof effectiveArgs.maxWidth === "number" &&
+              Number.isFinite(effectiveArgs.maxWidth)
+            ) {
+              capturedWidth = effectiveArgs.maxWidth;
+            }
+            if (capturedWidth !== undefined) {
+              activeCoordSpace = {
+                maxWidth: capturedWidth,
+                ...(capturedDisplayId !== undefined ? { displayId: capturedDisplayId } : {})
+              };
             }
           }
+
+          // Detect visually identical real screenshots after a mutating action so the model doesn't blindly loop.
+          if (warnedRepeatClick) {
+            toolMessageBlocks.push({
+              type: "text",
+              text: JSON.stringify({
+                repeatedClickWarning: true,
+                warning: `You have now clicked near (${warnedRepeatClick.x}, ${warnedRepeatClick.y}) ${warnedRepeatClick.totalCount} times recently. A 3rd click at the same spot will be blocked — verify whether it had effect via ax_snapshot + ax_action or try a different target/shortcut.`
+              })
+            });
+            if (tier === "fast" && !forceFrontierReason) {
+              forceFrontierReason = `Fast executor clicked near (${warnedRepeatClick.x}, ${warnedRepeatClick.y}) ${warnedRepeatClick.totalCount} times within 6 steps; escalating to frontier.`;
+              logEntry.escalated = forceFrontierReason;
+              tracker.recordEscalation();
+            }
+          }
+          if (tc.name === "screen_capture") {
+            const imgBlock = blocks.find(
+              (b) => b.type === "image" && typeof b.data === "string" && b.data.length >= 256
+            );
+            if (imgBlock?.data) {
+              const hash = crypto.createHash("sha256").update(imgBlock.data).digest("hex");
+              if (lastScreenshotHash !== null && hash === lastScreenshotHash && mutatedSinceLastScreenshot) {
+                if (tier === "fast") {
+                  consecutiveUnchangedCapturesAfterAction += 1;
+                }
+                toolMessageBlocks.push({
+                  type: "text",
+                  text: JSON.stringify({
+                    visualChangeDetected: false,
+                    warning:
+                      "Screen image is pixel-identical to the previous capture; your last action(s) had no visible effect. Check target coordinates/maxWidth, pass x,y to input_scroll over the scrollable pane with pixel dy (e.g. -400), or use ax_snapshot + ax_action."
+                  })
+                });
+              } else if (lastScreenshotHash !== null && hash !== lastScreenshotHash) {
+                consecutiveUnchangedCapturesAfterAction = 0;
+              }
+              lastScreenshotHash = hash;
+              mutatedSinceLastScreenshot = false;
+            }
+          }
+
           messages.push({
             role: "tool",
             toolCallId: tc.id,
             toolName: tc.name,
-            content: blocks
+            content: toolMessageBlocks
           });
           // Inspect structured JSON payload for outcomeUnknown, interrupted, or ANY desktop tool `ok === false` (P1-2, P2-2, R15 #4)
           let toolCallSucceeded = true;
@@ -2534,6 +3718,7 @@ export class TieredAgentRunner {
                     const detail = typeof parsed.detail === "string" ? parsed.detail : "ok=false";
                     logEntry.error = `Tool '${tc.name}' returned ok=false (${detail})`;
                     batchAbortedReason = logEntry.error;
+                    batchAbortAllowsTrailingCapture = true;
                     break;
                   }
                 }
@@ -2542,11 +3727,27 @@ export class TieredAgentRunner {
               }
             }
           }
+          if (toolCallSucceeded && !isReadOnlyToolCall(tc)) {
+            mutatedSinceLastScreenshot = true;
+            mutatedInThisBatch = true;
+            lastExecutedToolsSummary = executedStepTools.map((t) => summarizeToolCallForLog(t)).join(", ");
+            if (AUTO_OBSERVE_ACTION_TOOLS.has(tc.name)) {
+              lastMutatingActionTool = { ...tc, arguments: effectiveArgs };
+              lastMutatingToolMessageIdx = messages.length - 1;
+              observedExplicitlyAfterMutation = false;
+            }
+          }
           // Release finish-verification latch ONLY after a SUCCESSFUL non-read-only mutation by frontier (R21 #6, R22 #8)
           if (tier === "frontier" && pendingFinishVerification && toolCallSucceeded && !isReadOnlyToolCall(tc)) {
             pendingFinishVerification = false;
           }
         } catch (err) {
+          if (!opts.signal?.aborted && isTimeLimitReached()) {
+            logEntry.toolMs = stepToolMs;
+            logEntry.wallMs = Date.now() - stepStartMs;
+            this.appendTraceLine({ type: "step", ...logEntry });
+            return await finishDueToTimeLimit();
+          }
           stepHadFailure = true;
           const errMsg = err instanceof Error ? err.message : String(err);
           logEntry.error = errMsg;
@@ -2564,6 +3765,7 @@ export class TieredAgentRunner {
             batchAbortedReason = forceFrontierReason;
           } else {
             batchAbortedReason = `Tool '${tc.name}' failed: ${errMsg}`;
+            batchAbortAllowsTrailingCapture = true;
           }
           messages.push({
             role: "tool",
@@ -2574,8 +3776,32 @@ export class TieredAgentRunner {
         }
       }
 
+      // Optional bounded post-action AX observation (<=900 ms, non-fatal) to eliminate standalone observe round-trips
+      if (
+        this.config.autoObserveAfterAction &&
+        finishedSummary === null &&
+        !stepHadFailure &&
+        batchAbortedReason === null &&
+        lastMutatingActionTool !== null &&
+        lastMutatingToolMessageIdx >= 0 &&
+        !observedExplicitlyAfterMutation &&
+        !runSignal.aborted
+      ) {
+        const obsStart = Date.now();
+        const obsBlock = await runBoundedAxObserve(lastMutatingActionTool, runSignal);
+        stepToolMs += Date.now() - obsStart;
+        if (obsBlock && messages[lastMutatingToolMessageIdx]) {
+          messages[lastMutatingToolMessageIdx].content.push(obsBlock);
+        }
+      }
+
+      logEntry.toolMs = stepToolMs;
+      logEntry.wallMs = Date.now() - stepStartMs;
+      this.appendTraceLine({ type: "step", ...logEntry });
+
       if (finishedSummary !== null) {
         await this.updateTaskStateSafe(taskId, "done");
+        this.appendTraceLine({ type: "run_end", completed: true, totalSteps: stepLogs.length });
         return {
           completed: true,
           summary: finishedSummary,
@@ -2596,12 +3822,128 @@ export class TieredAgentRunner {
         consecutiveFailures = 0;
       }
 
+      // Scroll-stall nudge across BOTH fast and frontier tiers: after 4 consecutive scroll-only steps,
+      // add a one-time non-blocking tip suggesting cmd+f, ax_snapshot text search, Page Down, or larger dy.
+      const stepHadScroll = executedStepTools.some((t) => t.name === "input_scroll");
+      const stepHadNonScrollAction = executedStepTools.some((t) => !isReadOnlyToolCall(t) && t.name !== "input_scroll");
+      if (stepHadScroll && !stepHadNonScrollAction) {
+        consecutiveScrollStepsAnyTier += 1;
+        if (consecutiveScrollStepsAnyTier === 4 && !sentScrollNudgeForCurrentStreak) {
+          sentScrollNudgeForCurrentStreak = true;
+          messages.push({
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: "Tip: You have scrolled 4 consecutive steps without clicking/acting. Consider using cmd+f (Find), ax_snapshot text search, Page Down, or a larger pixel delta (e.g. dy:-900) to jump directly to the target."
+              }
+            ]
+          });
+        }
+      } else if (stepHadNonScrollAction) {
+        consecutiveScrollStepsAnyTier = 0;
+        sentScrollNudgeForCurrentStreak = false;
+      }
+
+      if (tier === "frontier") {
+        resetFastStallCounters();
+      } else if (!stepHadFailure && !forceFrontierReason && executedStepTools.length > 0) {
+        const allReadOnly = executedStepTools.every((t) => isReadOnlyToolCall(t));
+        const screenCaptureOnly = executedStepTools.every((t) => t.name === "screen_capture");
+        consecutiveScreenCaptureOnlyFastSteps = screenCaptureOnly ? consecutiveScreenCaptureOnlyFastSteps + 1 : 0;
+        consecutiveReadOnlyFastSteps = allReadOnly ? consecutiveReadOnlyFastSteps + 1 : 0;
+
+        if (!allReadOnly && executedStepTools.length === 1) {
+          const singleTool = executedStepTools[0];
+          const singleName = singleTool.name;
+          // Track blind pointer/scroll repetition by tool name, and AX repetition by exact (elementID, action)
+          // so clicking distinct AX checklist items (#101, #102, ...) is never mistaken for a stall.
+          const stallKey =
+            singleName === "input_scroll" || singleName === "input_click" || singleName === "input_move"
+              ? singleName
+              : singleName === "ax_action" && typeof singleTool.arguments.elementID === "number"
+                ? `ax_action:${singleTool.arguments.elementID}:${String(singleTool.arguments.action ?? "")}`
+                : null;
+          if (stallKey !== null && stallKey === lastFastSingleActionTool) {
+            consecutiveSameFastActionSteps += 1;
+          } else {
+            lastFastSingleActionTool = stallKey;
+            consecutiveSameFastActionSteps = stallKey !== null ? 1 : 0;
+          }
+        } else {
+          lastFastSingleActionTool = null;
+          consecutiveSameFastActionSteps = 0;
+        }
+
+        if (
+          executedStepTools.length === 1 &&
+          executedStepTools[0].name === "input_click" &&
+          typeof executedStepTools[0].arguments.x === "number" &&
+          typeof executedStepTools[0].arguments.y === "number"
+        ) {
+          const bucket = `${Math.round(executedStepTools[0].arguments.x / 10)},${Math.round(executedStepTools[0].arguments.y / 10)}`;
+          if (bucket === lastFastClickBucket) {
+            consecutiveSameFastClickSteps += 1;
+          } else {
+            lastFastClickBucket = bucket;
+            consecutiveSameFastClickSteps = 1;
+          }
+        } else {
+          lastFastClickBucket = null;
+          consecutiveSameFastClickSteps = 0;
+        }
+
+        let stallReason: string | null = null;
+        if (consecutiveScreenCaptureOnlyFastSteps >= 2) {
+          stallReason =
+            "Fast executor called screen_capture 2 consecutive steps without taking action; escalating to frontier.";
+        } else if (consecutiveReadOnlyFastSteps >= 3) {
+          stallReason =
+            "Fast executor spent 3 consecutive steps observing without taking action; escalating to frontier.";
+        } else if (consecutiveSameFastClickSteps >= 3) {
+          stallReason =
+            "Fast executor clicked the same screen coordinates 3 consecutive times; escalating to frontier.";
+        } else if (consecutiveSameFastActionSteps >= 4) {
+          stallReason = `Fast executor repeated '${lastFastSingleActionTool}' 4 consecutive steps without observing progress; escalating to frontier.`;
+        } else if (consecutiveUnchangedCapturesAfterAction >= 2) {
+          stallReason = "Screen remained visually unchanged after consecutive fast actions; escalating to frontier.";
+        }
+
+        if (stallReason) {
+          forceFrontierReason = stallReason;
+          logEntry.escalated = stallReason;
+          tracker.recordEscalation();
+          resetFastStallCounters();
+          this.onProgress?.({
+            type: "action",
+            step,
+            maxSteps: this.config.maxSteps,
+            tier: "frontier",
+            tool: "escalate_to_planner",
+            label: "Stall detected — re-evaluating plan…"
+          });
+          messages.push({
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `Escalating to frontier planner: ${stallReason} Re-observe the UI with ax_snapshot or screen_capture and switch to a different approach.`
+              }
+            ]
+          });
+        }
+      }
+
       turnsSinceCompact += 1;
       if (turnsSinceCompact >= this.config.compactEveryTurns && messages.length > 6) {
         turnsSinceCompact = 0;
+        logEntry.compacted = true;
         const windowSummary = stepLogs
           .slice(-this.config.compactEveryTurns)
-          .map((s) => `step ${s.step} [${s.tier}]: ${s.toolCalls.join(",") || "(text)"}${s.error ? ` err=${s.error}` : ""}`)
+          .map(
+            (s) =>
+              `step ${s.step} [${s.tier}]: ${(s.argSummaries?.length ? s.argSummaries : s.toolCalls).join(", ") || "(text)"}${s.error ? ` err=${s.error}` : ""}`
+          )
           .join("\n");
         checkpointHistory.push(windowSummary);
         if (checkpointHistory.length > 10) {
@@ -2710,13 +4052,20 @@ export class TieredAgentRunner {
           ...tail
         );
         tracker.recordCompaction();
+        this.appendTraceLine({ type: "compaction", step, checkpointChars: fullCheckpoint.length });
+        try {
+          await this.backend.resetSession?.("compaction");
+        } catch {
+          // Non-fatal
+        }
       }
     }
 
     await this.updateTaskStateSafe(taskId, "queued");
+    this.appendTraceLine({ type: "run_end", completed: false, totalSteps: stepLogs.length, reason: "max_steps" });
     return {
       completed: false,
-      summary: `Reached maxSteps (${this.config.maxSteps}) without completion.`,
+      summary: buildHonestIncompleteSummary(`Reached maxSteps (${this.config.maxSteps}) without completion.`),
       steps: stepLogs,
       usage: tracker.summary(),
       taskId

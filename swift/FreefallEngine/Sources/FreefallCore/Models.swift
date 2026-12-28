@@ -193,7 +193,8 @@ public struct InputSettings: Codable, Equatable, Sendable {
     ) {
         self.cursorSpeed = cursorSpeed
         self.pressMilliseconds = min(max(pressMilliseconds, Self.pressMsRange.lowerBound), Self.pressMsRange.upperBound)
-        self.textEventMilliseconds = min(max(textEventMilliseconds, Self.textEventMsRange.lowerBound), Self.textEventMsRange.upperBound)
+        self.textEventMilliseconds = min(
+            max(textEventMilliseconds, Self.textEventMsRange.lowerBound), Self.textEventMsRange.upperBound)
         self.keepMouseBelowMenuBar = keepMouseBelowMenuBar
         self.avoidDock = avoidDock
         self.menuBarHeight = max(0, menuBarHeight)
@@ -253,16 +254,12 @@ public struct CoordinateMapper: Codable, Equatable, Sendable {
 
     /// Half-open pixel-input bounds: `0 <= x < pictureWidth` and `0 <= y < pictureHeight`.
     public func isInsidePicture(_ p: FFPoint) -> Bool {
-        p.isFinite &&
-            p.x >= 0 && p.x < pictureWidth &&
-            p.y >= 0 && p.y < pictureHeight
+        p.isFinite && p.x >= 0 && p.x < pictureWidth && p.y >= 0 && p.y < pictureHeight
     }
 
     /// Inclusive geometric-edge bounds for overlay shapes that may touch the outer border.
     public func isInsidePictureInclusive(_ p: FFPoint) -> Bool {
-        p.isFinite &&
-            p.x >= 0 && p.x <= pictureWidth &&
-            p.y >= 0 && p.y <= pictureHeight
+        p.isFinite && p.x >= 0 && p.x <= pictureWidth && p.y >= 0 && p.y <= pictureHeight
     }
 
     public func clampGlobal(_ p: FFPoint, settings: InputSettings) -> FFPoint {
@@ -399,7 +396,7 @@ public struct OverlayAnnotation: Codable, Equatable, Sendable {
             guard points[1].x > points[0].x && points[1].y > points[0].y else {
                 throw AnnotationValidationError("\(kind.rawValue) requires x2 > x1 and y2 > y1.")
             }
-            if let cr = cornerRadius, (!cr.isFinite || cr < 0) {
+            if let cr = cornerRadius, !cr.isFinite || cr < 0 {
                 throw AnnotationValidationError("cornerRadius must be finite and nonnegative.")
             }
         case .circle:
@@ -434,7 +431,8 @@ public struct OverlayAnnotation: Codable, Equatable, Sendable {
                 throw AnnotationValidationError("\(kind.rawValue) requires at least two points.")
             }
             guard let first = points.first,
-                  points.dropFirst().contains(where: { $0 != first }) else {
+                points.dropFirst().contains(where: { $0 != first })
+            else {
                 throw AnnotationValidationError("\(kind.rawValue) requires at least two distinct points.")
             }
         case .label:
@@ -444,7 +442,7 @@ public struct OverlayAnnotation: Codable, Equatable, Sendable {
             guard let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else {
                 throw AnnotationValidationError("label requires non-empty text.")
             }
-            if let fs = fontSize, (!fs.isFinite || fs <= 0 || fs > 300) {
+            if let fs = fontSize, !fs.isFinite || fs <= 0 || fs > 300 {
                 throw AnnotationValidationError("label fontSize must be finite and in (0, 300].")
             }
         }

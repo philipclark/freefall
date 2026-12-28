@@ -1,8 +1,8 @@
-import Foundation
 import AppKit
 import CoreGraphics
-import QuartzCore
+import Foundation
 import FreefallCore
+import QuartzCore
 
 private struct ConfirmationDrawReceipt: Equatable {
     let displayId: UInt32
@@ -127,7 +127,9 @@ private final class OverlayCanvasView: NSView {
     /// - Exact inclusive `dirtyRect` check (no 1pt expansion!) (#8)
     /// - Unconstrained-height text measurement so clipped text is NEVER certified (#8)
     /// - Requires non-overlapping pill placement that leaves the actual target center visible (#8)
-    private func drawVerifiedConfirmation(_ conf: ConfirmationOverlayState, in ctx: CGContext, dirtyRect: CGRect) -> Bool {
+    private func drawVerifiedConfirmation(_ conf: ConfirmationOverlayState, in ctx: CGContext, dirtyRect: CGRect)
+        -> Bool
+    {
         let sx = Double(bounds.width) / max(1.0, conf.pictureWidth)
         let sy = Double(bounds.height) / max(1.0, conf.pictureHeight)
         let cx = CGFloat(conf.targetPoint.x * sx)
@@ -144,8 +146,10 @@ private final class OverlayCanvasView: NSView {
             y: min(max(cy, 0.0), bounds.height)
         )
         // Exact inclusive containment in the ACTUAL dirtyRect (zero 1pt expansion!) (#8)
-        guard clampedTarget.x >= dirtyRect.minX && clampedTarget.x <= dirtyRect.maxX &&
-              clampedTarget.y >= dirtyRect.minY && clampedTarget.y <= dirtyRect.maxY else {
+        guard
+            clampedTarget.x >= dirtyRect.minX && clampedTarget.x <= dirtyRect.maxX && clampedTarget.y >= dirtyRect.minY
+                && clampedTarget.y <= dirtyRect.maxY
+        else {
             return false
         }
 
@@ -213,11 +217,11 @@ private final class OverlayCanvasView: NSView {
             CGRect(x: clampedCenterX, y: bounds.height - margin - pillH, width: pillW, height: pillH)
         ]
 
-        guard let pillRect = candidates.first(where: { cand in
-            bounds.contains(cand) &&
-            dirtyRect.contains(cand) &&
-            !cand.intersects(targetClearance)
-        }) else {
+        guard
+            let pillRect = candidates.first(where: { cand in
+                bounds.contains(cand) && dirtyRect.contains(cand) && !cand.intersects(targetClearance)
+            })
+        else {
             // No valid non-overlapping layout fits inside the visible canvas & dirtyRect -> fail closed!
             return false
         }
@@ -247,7 +251,8 @@ private final class OverlayCanvasView: NSView {
 
         // Draw clamped pill badge + wrapped text
         let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 10, cornerHeight: 10, transform: nil)
-        ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 8, color: NSColor.black.withAlphaComponent(0.35).cgColor)
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -2), blur: 8, color: NSColor.black.withAlphaComponent(0.35).cgColor)
         ctx.setFillColor(NSColor(calibratedRed: 0.1, green: 0.1, blue: 0.14, alpha: 0.94).cgColor)
         ctx.addPath(pillPath)
         ctx.fillPath()
@@ -315,7 +320,8 @@ private final class OverlayCanvasView: NSView {
             let rect = CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
             let r = min(scaleScalar(ann.cornerRadius ?? 16.0, for: ann), min(rect.width, rect.height) / 2.0)
             let path = CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
-            ctx.setShadow(offset: CGSize(width: 0, height: -4), blur: 18, color: NSColor.black.withAlphaComponent(0.28).cgColor)
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -4), blur: 18, color: NSColor.black.withAlphaComponent(0.28).cgColor)
             let fill = ann.fillColor ?? FFColor(r: 0.12, g: 0.14, b: 0.18, a: 0.72)
             ctx.setFillColor(nsColor(fill).cgColor)
             ctx.addPath(path)
@@ -425,7 +431,8 @@ private final class OverlayCanvasView: NSView {
             )
             if let bg = ann.fillColor, bg.a > 0.01 {
                 let path = CGPath(roundedRect: pillRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
-                ctx.setShadow(offset: CGSize(width: 0, height: -2), blur: 8, color: NSColor.black.withAlphaComponent(0.3).cgColor)
+                ctx.setShadow(
+                    offset: CGSize(width: 0, height: -2), blur: 8, color: NSColor.black.withAlphaComponent(0.3).cgColor)
                 ctx.setFillColor(nsColor(bg).cgColor)
                 ctx.addPath(path)
                 ctx.fillPath()
@@ -520,9 +527,10 @@ final class DrawingOverlayManager: @unchecked Sendable {
             return true
         }
         if let currentRev = lastWriterRevById[id],
-           let swept = screenSyncSweptPriorRev[id],
-           swept.syncRev == currentRev,
-           swept.priorRev == targetRev {
+            let swept = screenSyncSweptPriorRev[id],
+            swept.syncRev == currentRev,
+            swept.priorRev == targetRev
+        {
             return true
         }
         return false
@@ -550,28 +558,29 @@ final class DrawingOverlayManager: @unchecked Sendable {
         defer { if syncRender { syncRenderLock.unlock() } }
 
         let targetDisplayId = annotation.displayId ?? CGMainDisplayID()
-        let (shouldSchedule, targetRev, previousAnnotation, savedOrder): (Bool, UInt64, OverlayAnnotation?, [String]) = stateLock.withLock {
-            let initialOrder = order
-            overlayRevCounter &+= 1
-            let rev = overlayRevCounter
-            let prev = annotationsByID[annotation.id]
-            if prev == nil {
-                if !order.contains(annotation.id) {
-                    order.append(annotation.id)
+        let (shouldSchedule, targetRev, previousAnnotation, savedOrder): (Bool, UInt64, OverlayAnnotation?, [String]) =
+            stateLock.withLock {
+                let initialOrder = order
+                overlayRevCounter &+= 1
+                let rev = overlayRevCounter
+                let prev = annotationsByID[annotation.id]
+                if prev == nil {
+                    if !order.contains(annotation.id) {
+                        order.append(annotation.id)
+                    }
                 }
+                annotationsByID[annotation.id] = annotation
+                lastWriterRevById[annotation.id] = rev
+                screenSyncSweptPriorRev.removeValue(forKey: annotation.id)
+                if syncRender {
+                    activeSyncRenderRev = rev
+                    redrawScheduled = false
+                    return (false, rev, prev, initialOrder)
+                }
+                let s = !redrawScheduled
+                redrawScheduled = true
+                return (s, rev, prev, initialOrder)
             }
-            annotationsByID[annotation.id] = annotation
-            lastWriterRevById[annotation.id] = rev
-            screenSyncSweptPriorRev.removeValue(forKey: annotation.id)
-            if syncRender {
-                activeSyncRenderRev = rev
-                redrawScheduled = false
-                return (false, rev, prev, initialOrder)
-            }
-            let s = !redrawScheduled
-            redrawScheduled = true
-            return (s, rev, prev, initialOrder)
-        }
 
         if syncRender {
             defer {
@@ -585,15 +594,17 @@ final class DrawingOverlayManager: @unchecked Sendable {
             var verified = false
             DispatchQueue.main.sync {
                 guard self.screenForDisplayID(targetDisplayId) != nil,
-                      self.ensureWindow(for: targetDisplayId) != nil else {
+                    self.ensureWindow(for: targetDisplayId) != nil
+                else {
                     return
                 }
                 self.flushRedraw(forceDisplay: true)
                 let revReached = self.stateLock.withLock {
                     (self.lastRenderedOverlayRevByDisplay[targetDisplayId] ?? 0) >= targetRev
                 }
-                let winVisible = (self.windows[targetDisplayId]?.isVisible ?? false) &&
-                    (self.windows[targetDisplayId]?.alphaValue ?? 0) >= 0.99
+                let winVisible =
+                    (self.windows[targetDisplayId]?.isVisible ?? false)
+                    && (self.windows[targetDisplayId]?.alphaValue ?? 0) >= 0.99
                 verified = revReached && winVisible
             }
             guard verified else {
@@ -633,9 +644,12 @@ final class DrawingOverlayManager: @unchecked Sendable {
                 DispatchQueue.main.sync {
                     self.flushRedraw(forceDisplay: false)
                 }
-                throw NSError(domain: "FreefallOverlay", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Overlay syncRender failed: display \(targetDisplayId) did not produce a verified draw receipt for revision \(targetRev)."
-                ])
+                throw NSError(
+                    domain: "FreefallOverlay", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Overlay syncRender failed: display \(targetDisplayId) did not produce a verified draw receipt for revision \(targetRev)."
+                    ])
             }
             return renderedGeneration
         } else if shouldSchedule {
@@ -652,78 +666,82 @@ final class DrawingOverlayManager: @unchecked Sendable {
     /// Atomically applies a batch of overlay operations (`overlay.draw_dsl`).
     /// When `syncRender == true`, serializes write->verify->rollback via `syncRenderLock` and protects
     /// rollback tombstones until completion so even >4,096 cleared annotations roll back cleanly (R15 #2, R16 #7, R17 #6/#7/#8).
-    func applyBatch(_ ops: [OverlayBatchOp], syncRender: Bool = false) throws -> (ids: [String], renderedGeneration: UInt64) {
+    func applyBatch(_ ops: [OverlayBatchOp], syncRender: Bool = false) throws -> (
+        ids: [String], renderedGeneration: UInt64
+    ) {
         if syncRender { syncRenderLock.lock() }
         defer { if syncRender { syncRenderLock.unlock() } }
 
         let mainID = CGMainDisplayID()
-        let (shouldSchedule, targetRev, savedOrder, touchedPrev, upsertedDisplays, clearedDisplays, drawnIds, hadClearAll):
-            (Bool, UInt64, [String], [String: BatchOverlayValue], Set<UInt32>, Set<UInt32>, [String], Bool) = stateLock.withLock {
-            overlayRevCounter &+= 1
-            let rev = overlayRevCounter
-            if syncRender {
-                activeSyncRenderRev = rev
-            }
-            let initialOrder = order
-            var prevById: [String: BatchOverlayValue] = [:]
-            var upDisplays = Set<UInt32>()
-            var clrDisplays = Set<UInt32>()
-            var ids: [String] = []
-            var clearAll = false
+        let (
+            shouldSchedule, targetRev, savedOrder, touchedPrev, upsertedDisplays, clearedDisplays, drawnIds, hadClearAll
+        ): (Bool, UInt64, [String], [String: BatchOverlayValue], Set<UInt32>, Set<UInt32>, [String], Bool) =
+            stateLock.withLock {
+                overlayRevCounter &+= 1
+                let rev = overlayRevCounter
+                if syncRender {
+                    activeSyncRenderRev = rev
+                }
+                let initialOrder = order
+                var prevById: [String: BatchOverlayValue] = [:]
+                var upDisplays = Set<UInt32>()
+                var clrDisplays = Set<UInt32>()
+                var ids: [String] = []
+                var clearAll = false
 
-            for op in ops {
-                switch op {
-                case .upsert(let ann):
-                    if prevById[ann.id] == nil {
-                        prevById[ann.id] = annotationsByID[ann.id].map { .present($0) } ?? .absent
-                    }
-                    if annotationsByID[ann.id] == nil && !order.contains(ann.id) {
-                        order.append(ann.id)
-                    }
-                    annotationsByID[ann.id] = ann
-                    lastWriterRevById[ann.id] = rev
-                    screenSyncSweptPriorRev.removeValue(forKey: ann.id)
-                    upDisplays.insert(ann.displayId ?? mainID)
-                    ids.append(ann.id)
-                case .clear(let cid):
-                    if let cid = cid, !cid.isEmpty {
-                        if prevById[cid] == nil {
-                            prevById[cid] = annotationsByID[cid].map { .present($0) } ?? .absent
+                for op in ops {
+                    switch op {
+                    case .upsert(let ann):
+                        if prevById[ann.id] == nil {
+                            prevById[ann.id] = annotationsByID[ann.id].map { .present($0) } ?? .absent
                         }
-                        if let removed = annotationsByID.removeValue(forKey: cid) {
-                            clrDisplays.insert(removed.displayId ?? mainID)
+                        if annotationsByID[ann.id] == nil && !order.contains(ann.id) {
+                            order.append(ann.id)
                         }
-                        order.removeAll { $0 == cid }
-                        lastWriterRevById[cid] = rev
-                        screenSyncSweptPriorRev.removeValue(forKey: cid)
-                    } else {
-                        clearAll = true
-                        for (existingId, ann) in annotationsByID {
-                            if prevById[existingId] == nil {
-                                prevById[existingId] = .present(ann)
+                        annotationsByID[ann.id] = ann
+                        lastWriterRevById[ann.id] = rev
+                        screenSyncSweptPriorRev.removeValue(forKey: ann.id)
+                        upDisplays.insert(ann.displayId ?? mainID)
+                        ids.append(ann.id)
+                    case .clear(let cid):
+                        if let cid = cid, !cid.isEmpty {
+                            if prevById[cid] == nil {
+                                prevById[cid] = annotationsByID[cid].map { .present($0) } ?? .absent
                             }
-                            clrDisplays.insert(ann.displayId ?? mainID)
-                        }
-                        annotationsByID.removeAll()
-                        order.removeAll()
-                        lastClearAllRev = rev
-                        lastWriterRevById.removeAll()
-                        screenSyncSweptPriorRev.removeAll()
-                        for touchedId in prevById.keys {
-                            lastWriterRevById[touchedId] = rev
+                            if let removed = annotationsByID.removeValue(forKey: cid) {
+                                clrDisplays.insert(removed.displayId ?? mainID)
+                            }
+                            order.removeAll { $0 == cid }
+                            lastWriterRevById[cid] = rev
+                            screenSyncSweptPriorRev.removeValue(forKey: cid)
+                        } else {
+                            clearAll = true
+                            for (existingId, ann) in annotationsByID {
+                                if prevById[existingId] == nil {
+                                    prevById[existingId] = .present(ann)
+                                }
+                                clrDisplays.insert(ann.displayId ?? mainID)
+                            }
+                            annotationsByID.removeAll()
+                            order.removeAll()
+                            lastClearAllRev = rev
+                            lastWriterRevById.removeAll()
+                            screenSyncSweptPriorRev.removeAll()
+                            for touchedId in prevById.keys {
+                                lastWriterRevById[touchedId] = rev
+                            }
                         }
                     }
                 }
+                if syncRender {
+                    redrawScheduled = false
+                    return (false, rev, initialOrder, prevById, upDisplays, clrDisplays, ids, clearAll)
+                }
+                pruneAbsentWriterRevsIfNeeded()
+                let s = !redrawScheduled
+                redrawScheduled = true
+                return (s, rev, initialOrder, prevById, upDisplays, clrDisplays, ids, clearAll)
             }
-            if syncRender {
-                redrawScheduled = false
-                return (false, rev, initialOrder, prevById, upDisplays, clrDisplays, ids, clearAll)
-            }
-            pruneAbsentWriterRevsIfNeeded()
-            let s = !redrawScheduled
-            redrawScheduled = true
-            return (s, rev, initialOrder, prevById, upDisplays, clrDisplays, ids, clearAll)
-        }
 
         if syncRender {
             defer {
@@ -746,20 +764,25 @@ final class DrawingOverlayManager: @unchecked Sendable {
                 let mustRenderDisplays = upsertedDisplays.intersection(activeDisplaysAfterBatch)
                 for did in mustRenderDisplays {
                     guard self.screenForDisplayID(did) != nil,
-                          self.ensureWindow(for: did) != nil else {
+                        self.ensureWindow(for: did) != nil
+                    else {
                         failedReason = "Display \(did) unavailable for syncRender batch."
                         return
                     }
                 }
                 let clearCandidates = hadClearAll ? Set(self.windows.keys).union(clearedDisplays) : clearedDisplays
-                let existingClearedWindows = clearCandidates.filter { self.windows[$0] != nil && self.screenForDisplayID($0) != nil }
+                let existingClearedWindows = clearCandidates.filter {
+                    self.windows[$0] != nil && self.screenForDisplayID($0) != nil
+                }
                 self.flushRedraw(forceDisplay: true)
                 let renderedMap = self.stateLock.withLock { self.lastRenderedOverlayRevByDisplay }
                 for did in mustRenderDisplays {
                     let revReached = (renderedMap[did] ?? 0) >= targetRev
-                    let winVisible = (self.windows[did]?.isVisible ?? false) && (self.windows[did]?.alphaValue ?? 0) >= 0.99
+                    let winVisible =
+                        (self.windows[did]?.isVisible ?? false) && (self.windows[did]?.alphaValue ?? 0) >= 0.99
                     if !revReached || !winVisible {
-                        failedReason = "Display \(did) did not produce a verified draw receipt for batch revision \(targetRev)."
+                        failedReason =
+                            "Display \(did) did not produce a verified draw receipt for batch revision \(targetRev)."
                         return
                     }
                 }
@@ -819,9 +842,11 @@ final class DrawingOverlayManager: @unchecked Sendable {
                 DispatchQueue.main.sync {
                     self.flushRedraw(forceDisplay: false)
                 }
-                throw NSError(domain: "FreefallOverlay", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Overlay batch syncRender failed: \(reason)"
-                ])
+                throw NSError(
+                    domain: "FreefallOverlay", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Overlay batch syncRender failed: \(reason)"
+                    ])
             }
             return (ids: drawnIds, renderedGeneration: renderedGeneration)
         } else if shouldSchedule {
@@ -870,10 +895,13 @@ final class DrawingOverlayManager: @unchecked Sendable {
         if syncRender {
             var failedDisplay: UInt32? = nil
             DispatchQueue.main.sync {
-                let candidateDisplays = (id == nil || id?.isEmpty == true)
+                let candidateDisplays =
+                    (id == nil || id?.isEmpty == true)
                     ? Set(self.windows.keys).union(affectedDisplays)
                     : affectedDisplays
-                let existingWindowsToVerify = candidateDisplays.filter { self.windows[$0] != nil && self.screenForDisplayID($0) != nil }
+                let existingWindowsToVerify = candidateDisplays.filter {
+                    self.windows[$0] != nil && self.screenForDisplayID($0) != nil
+                }
                 self.flushRedraw(forceDisplay: true)
                 let renderedMap = self.stateLock.withLock { self.lastRenderedOverlayRevByDisplay }
                 for did in existingWindowsToVerify {
@@ -884,9 +912,12 @@ final class DrawingOverlayManager: @unchecked Sendable {
                 }
             }
             if let did = failedDisplay {
-                throw NSError(domain: "FreefallOverlay", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Overlay clear syncRender failed: display \(did) did not confirm draw receipt for revision \(targetRev)."
-                ])
+                throw NSError(
+                    domain: "FreefallOverlay", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Overlay clear syncRender failed: display \(did) did not confirm draw receipt for revision \(targetRev)."
+                    ])
             }
             return renderedGeneration
         } else if shouldSchedule {
@@ -927,12 +958,14 @@ final class DrawingOverlayManager: @unchecked Sendable {
         var verified = false
         DispatchQueue.main.sync {
             guard self.screenForDisplayID(displayId) != nil,
-                  self.ensureWindow(for: displayId) != nil else {
+                self.ensureWindow(for: displayId) != nil
+            else {
                 return
             }
             self.flushRedraw(forceDisplay: true, forceFullConfirmationBounds: true)
             let receiptMatched = self.stateLock.withLock { self.lastVerifiedConfirmationReceipt == expected }
-            let winVisible = (self.windows[displayId]?.isVisible ?? false) && (self.windows[displayId]?.alphaValue ?? 0) >= 0.99
+            let winVisible =
+                (self.windows[displayId]?.isVisible ?? false) && (self.windows[displayId]?.alphaValue ?? 0) >= 0.99
             verified = receiptMatched && winVisible
         }
 
@@ -946,12 +979,13 @@ final class DrawingOverlayManager: @unchecked Sendable {
     func isConfirmationPresented(confirmId: String, displayId: UInt32) -> Bool {
         stateLock.withLock {
             guard let cur = activeConfirmation,
-                  cur.confirmId == confirmId,
-                  cur.displayId == displayId,
-                  let receipt = lastVerifiedConfirmationReceipt,
-                  receipt.confirmId == confirmId,
-                  receipt.displayId == displayId,
-                  receipt.revision == cur.revision else {
+                cur.confirmId == confirmId,
+                cur.displayId == displayId,
+                let receipt = lastVerifiedConfirmationReceipt,
+                receipt.confirmId == confirmId,
+                receipt.displayId == displayId,
+                receipt.revision == cur.revision
+            else {
                 return false
             }
             return true
@@ -1054,7 +1088,8 @@ final class DrawingOverlayManager: @unchecked Sendable {
                         self.flushRedraw(forceDisplay: true)
                     }
                 }
-                self.onConfirmationPresentationLost?(cid, "Confirmation overlay failed verified redraw on display \(renderedDisplayId)")
+                self.onConfirmationPresentationLost?(
+                    cid, "Confirmation overlay failed verified redraw on display \(renderedDisplayId)")
             }
         }
         win.contentView = canvas
@@ -1132,7 +1167,8 @@ final class DrawingOverlayManager: @unchecked Sendable {
                 views[did]?.confirmationState = nil
             }
             flushRedraw(forceDisplay: true)
-            let reason = activeIDs.contains(did)
+            let reason =
+                activeIDs.contains(did)
                 ? "Display \(did) configuration or geometry changed while confirmation was pending"
                 : "Target display \(did) disconnected"
             onConfirmationPresentationLost?(cid, reason)
@@ -1143,7 +1179,8 @@ final class DrawingOverlayManager: @unchecked Sendable {
     }
 
     private func flushRedraw(forceDisplay: Bool, forceFullConfirmationBounds: Bool = false) {
-        let (snapshot, conf, currentRev): ([OverlayAnnotation], ConfirmationOverlayState?, UInt64) = stateLock.withLock {
+        let (snapshot, conf, currentRev): ([OverlayAnnotation], ConfirmationOverlayState?, UInt64) = stateLock.withLock
+        {
             redrawScheduled = false
             return (order.compactMap { annotationsByID[$0] }, activeConfirmation, overlayRevCounter)
         }
@@ -1218,7 +1255,8 @@ final class DrawingOverlayManager: @unchecked Sendable {
     private func screenForDisplayID(_ id: UInt32) -> NSScreen? {
         for screen in NSScreen.screens {
             if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-               num.uint32Value == id {
+                num.uint32Value == id
+            {
                 return screen
             }
         }

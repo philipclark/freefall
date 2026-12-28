@@ -29,7 +29,8 @@ do {
         displayBounds: FFRect(x: 0, y: 0, width: 1728, height: 1117),
         pictureWidth: 1440,
         pictureHeight: 931,
-        visibleBounds: FFRect(x: 70, y: 32, width: 1658, height: 1025) // left-mounted Dock + 32px menu bar + 60px bottom inset
+        // left-mounted Dock + 32px menu bar + 60px bottom inset
+        visibleBounds: FFRect(x: 70, y: 32, width: 1658, height: 1025)
     )
     let pic = FFPoint(x: 720, y: 465.5)
     let global = mapper.pictureToGlobal(pic)
@@ -77,7 +78,9 @@ do {
 
     // Right-hand modifier semantics (#28)
     let rshift = KeyMap.parseChord("rightshift")
-    check(rshift?.keyCode == 0x3C && rshift?.modifiers == [.shift], "rightshift sets .shift modifier while keeping keyCode 0x3C")
+    check(
+        rshift?.keyCode == 0x3C && rshift?.modifiers == [.shift],
+        "rightshift sets .shift modifier while keeping keyCode 0x3C")
     let ropt = KeyMap.parseChord("rightoption")
     check(ropt?.keyCode == 0x3D && ropt?.modifiers == [.option], "rightoption sets .option modifier")
     let rctrl = KeyMap.parseChord("rightcontrol")
@@ -88,71 +91,93 @@ do {
 
     // Right-hand modifiers as terminal chord keys (#24)
     let cmdRShift = KeyMap.parseChord("cmd+rightshift")
-    check(cmdRShift?.keyCode == 0x3C && cmdRShift?.modifiers == [.command, .shift], "cmd+rightshift includes .shift modifier")
+    check(
+        cmdRShift?.keyCode == 0x3C && cmdRShift?.modifiers == [.command, .shift],
+        "cmd+rightshift includes .shift modifier")
     let ctrlROpt = KeyMap.parseChord("ctrl+rightoption")
-    check(ctrlROpt?.keyCode == 0x3D && ctrlROpt?.modifiers == [.control, .option], "ctrl+rightoption includes .option modifier")
+    check(
+        ctrlROpt?.keyCode == 0x3D && ctrlROpt?.modifiers == [.control, .option],
+        "ctrl+rightoption includes .option modifier")
     let shiftRCtrl = KeyMap.parseChord("shift+rightcontrol")
-    check(shiftRCtrl?.keyCode == 0x3E && shiftRCtrl?.modifiers == [.shift, .control], "shift+rightcontrol includes .control modifier")
+    check(
+        shiftRCtrl?.keyCode == 0x3E && shiftRCtrl?.modifiers == [.shift, .control],
+        "shift+rightcontrol includes .control modifier")
     let optRCmd = KeyMap.parseChord("opt+rightcommand")
-    check(optRCmd?.keyCode == 0x36 && optRCmd?.modifiers == [.option, .command], "opt+rightcommand includes .command modifier")
+    check(
+        optRCmd?.keyCode == 0x36 && optRCmd?.modifiers == [.option, .command],
+        "opt+rightcommand includes .command modifier")
 }
 
 // 4. SkydiveCommandParser + README example + adversarial edge cases
 do {
     let script = """
-    # Navigate and annotate
-    move 400,300 fast
-    move +20,-10
-    click right 420,290
-    double_click
-    drag 100,100 200,150 300,200
-    scroll -120,20
-    press cmd+k
-    hold key left
-    hold mouse left
-    release
-    text Hello Skydive!
-    hotkey spotlight
-    sleep 100
-    confirm 500 500,500
-    box 10,20,200,120 red width 4 id target-box
-    circle 300,300,45 #FFAA00 fill #FFAA0033 id ring1
-    arc 300,300,60,0,180 blue
-    line 10,10,200,200 green
-    arrow 260,170 360,260 red width 4 id arr1
-    polyline 10,10 40,50 90,20 orange
-    ink @1200 100,100 120,115 150,140 red id stroke1
-    platter 80,80,440,170 tint #111418CC radius 16 id card1
-    label 100,104 white style title3 emphasized id "a:b" : Click Export here
-    clear_annotations target-box
-    """
+        # Navigate and annotate
+        move 400,300 fast
+        move +20,-10
+        click right 420,290
+        double_click
+        drag 100,100 200,150 300,200
+        scroll -120,20
+        press cmd+k
+        hold key left
+        hold mouse left
+        release
+        text Hello Skydive!
+        hotkey spotlight
+        sleep 100
+        confirm 500 500,500
+        box 10,20,200,120 red width 4 id target-box
+        circle 300,300,45 #FFAA00 fill #FFAA0033 id ring1
+        arc 300,300,60,0,180 blue
+        line 10,10,200,200 green
+        arrow 260,170 360,260 red width 4 id arr1
+        polyline 10,10 40,50 90,20 orange
+        ink @1200 100,100 120,115 150,140 red id stroke1
+        platter 80,80,440,170 tint #111418CC radius 16 id card1
+        label 100,104 white style title3 emphasized id "a:b" : Click Export here
+        clear_annotations target-box
+        """
     let cmds = try SkydiveCommandParser.parseScript(script)
     check(cmds.count == 24, "parsed 24 commands (got \(cmds.count))")
-    if case let .holdKey(chord) = cmds[7] {
+    if case .holdKey(let chord) = cmds[7] {
         check(chord.keyCode == 0x7B, "hold key left parses arrow key")
-    } else { check(false, "expected holdKey left") }
-    if case let .holdMouse(btn) = cmds[8] {
+    } else {
+        check(false, "expected holdKey left")
+    }
+    if case .holdMouse(let btn) = cmds[8] {
         check(btn == .left, "hold mouse left parses left mouse button")
-    } else { check(false, "expected holdMouse left") }
-    if case let .draw(ann) = cmds[18] {
+    } else {
+        check(false, "expected holdMouse left")
+    }
+    if case .draw(let ann) = cmds[18] {
         check(ann.kind == .arrow && ann.points.count == 2 && ann.id == "arr1", "two-point arrow syntax works")
-    } else { check(false, "expected arrow") }
-    if case let .draw(ann) = cmds[22] {
-        check(ann.kind == .label && ann.id == "a:b" && ann.text == "Click Export here", "quoted colon in label id preserved")
-    } else { check(false, "expected label with quoted colon id") }
+    } else {
+        check(false, "expected arrow")
+    }
+    if case .draw(let ann) = cmds[22] {
+        check(
+            ann.kind == .label && ann.id == "a:b" && ann.text == "Click Export here",
+            "quoted colon in label id preserved")
+    } else {
+        check(false, "expected label with quoted colon id")
+    }
 
     // Adversarial invalid inputs
     checkThrows({ _ = try SkydiveCommandParser.parseLine("release extra") }, "release rejects args")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("box 200,200,100,100") }, "box rejects inverted rect")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("confirm -10 100,100") }, "confirm rejects negative duration")
-    checkThrows({ _ = try SkydiveCommandParser.parseLine("sleep 9223372036854775807") }, "sleep rejects Int.max overflow")
+    checkThrows(
+        { _ = try SkydiveCommandParser.parseLine("sleep 9223372036854775807") }, "sleep rejects Int.max overflow")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("scroll 2147483648") }, "scroll rejects Int32 overflow")
-    checkThrows({ _ = try SkydiveCommandParser.parseLine("scroll -9223372036854775808") }, "scroll rejects Int.min without trapping")
+    checkThrows(
+        { _ = try SkydiveCommandParser.parseLine("scroll -9223372036854775808") },
+        "scroll rejects Int.min without trapping")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("click 10,,20") }, "click rejects empty tuple slot")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("scroll ,12") }, "scroll rejects leading empty tuple slot")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("clear \"\"") }, "clear rejects empty quoted id")
     checkThrows({ _ = try SkydiveCommandParser.parseLine("move 10,20 fast extra") }, "move rejects trailing tokens")
-    checkThrows({ _ = try SkydiveCommandParser.parseLine("label 1,2 id \"unterminated : hi") }, "rejects unterminated quote")
+    checkThrows(
+        { _ = try SkydiveCommandParser.parseLine("label 1,2 id \"unterminated : hi") }, "rejects unterminated quote")
 
     // DSL text preserves trailing whitespace while stripping leading indentation (#29)
     let wsScript = "  text hello  \n\ttext world\ntext   "
@@ -164,22 +189,40 @@ do {
 
     // Shared standalone confirmation cancellation corpus (Unicode newlines, quoting, comments, long spaces) (#2, #3, #6)
     let longCommentCancel = "# " + String(repeating: "c", count: 6000) + "\n\n  confirm   cancel  \n"
-    check(SkydiveCommandParser.isStandaloneCancelConfirmation(longCommentCancel), "long comment-prefixed confirm cancel classified as standalone")
-    check(SkydiveCommandParser.isStandaloneCancelConfirmation("// note\ncancel_confirmation"), "cancel_confirmation classified as standalone")
-    check(SkydiveCommandParser.isStandaloneCancelConfirmation("confirm \"cancel\""), "quoted confirm \"cancel\" classified as standalone")
-    check(SkydiveCommandParser.isStandaloneCancelConfirmation("# comment\u{2028}confirm cancel"), "Unicode U+2028 newline confirm cancel classified as standalone")
-    check(!SkydiveCommandParser.isStandaloneCancelConfirmation("# comment\u{2028}sleep 1\nconfirm cancel"), "Unicode U+2028 multi-command script NOT standalone")
-    check(!SkydiveCommandParser.isStandaloneCancelConfirmation("confirm cancel\nsleep 10"), "multi-command script not standalone")
-    check(!SkydiveCommandParser.isStandaloneCancelConfirmation("confirm \"unterminated"), "unterminated quote not standalone")
+    check(
+        SkydiveCommandParser.isStandaloneCancelConfirmation(longCommentCancel),
+        "long comment-prefixed confirm cancel classified as standalone")
+    check(
+        SkydiveCommandParser.isStandaloneCancelConfirmation("// note\ncancel_confirmation"),
+        "cancel_confirmation classified as standalone")
+    check(
+        SkydiveCommandParser.isStandaloneCancelConfirmation("confirm \"cancel\""),
+        "quoted confirm \"cancel\" classified as standalone")
+    check(
+        SkydiveCommandParser.isStandaloneCancelConfirmation("# comment\u{2028}confirm cancel"),
+        "Unicode U+2028 newline confirm cancel classified as standalone")
+    check(
+        !SkydiveCommandParser.isStandaloneCancelConfirmation("# comment\u{2028}sleep 1\nconfirm cancel"),
+        "Unicode U+2028 multi-command script NOT standalone")
+    check(
+        !SkydiveCommandParser.isStandaloneCancelConfirmation("confirm cancel\nsleep 10"),
+        "multi-command script not standalone")
+    check(
+        !SkydiveCommandParser.isStandaloneCancelConfirmation("confirm \"unterminated"),
+        "unterminated quote not standalone")
     let bigSpacesCancel = "# " + String(repeating: " ", count: 40_000) + "x\nconfirm cancel"
-    check(SkydiveCommandParser.isStandaloneCancelConfirmation(bigSpacesCancel), "40k-space comment line + confirm cancel parses linearly")
+    check(
+        SkydiveCommandParser.isStandaloneCancelConfirmation(bigSpacesCancel),
+        "40k-space comment line + confirm cancel parses linearly")
 
     // Verify DSLParseError conforms to LocalizedError with real line info
     do {
         _ = try SkydiveCommandParser.parseScript("move 10,10\nbad_cmd")
         check(false, "expected bad_cmd error")
     } catch {
-        check(error.localizedDescription.contains("Line 2"), "localizedDescription preserves line number: \(error.localizedDescription)")
+        check(
+            error.localizedDescription.contains("Line 2"),
+            "localizedDescription preserves line number: \(error.localizedDescription)")
     }
 } catch {
     check(false, "Unexpected parse error: \(error)")
@@ -187,15 +230,18 @@ do {
 
 // 5. OverlayAnnotation.validate()
 do {
-    checkThrows({
-        try OverlayAnnotation(id: "c1", kind: .circle, points: [FFPoint(x: 10, y: 10)], radius: nil).validate()
-    }, "circle without radius rejected")
-    checkThrows({
-        try OverlayAnnotation(id: "l1", kind: .label, points: [FFPoint(x: 10, y: 10)], text: "").validate()
-    }, "label without text rejected")
-    checkThrows({
-        try OverlayAnnotation(id: "a1", kind: .arrow, points: [FFPoint(x: 10, y: 10)]).validate()
-    }, "arrow with 1 point rejected")
+    checkThrows(
+        {
+            try OverlayAnnotation(id: "c1", kind: .circle, points: [FFPoint(x: 10, y: 10)], radius: nil).validate()
+        }, "circle without radius rejected")
+    checkThrows(
+        {
+            try OverlayAnnotation(id: "l1", kind: .label, points: [FFPoint(x: 10, y: 10)], text: "").validate()
+        }, "label without text rejected")
+    checkThrows(
+        {
+            try OverlayAnnotation(id: "a1", kind: .arrow, points: [FFPoint(x: 10, y: 10)]).validate()
+        }, "arrow with 1 point rejected")
 }
 
 // 6. AXTreeTransform: stable cross-revision IDs + full state diff + non-finite geometry safety
@@ -206,7 +252,9 @@ do {
         title: "Editor",
         children: [
             RawAXNode(role: "AXGroup", sourcePath: [0]),
-            RawAXNode(role: "AXButton", title: "Save", actions: ["AXPress"], frame: FFRect(x: 100, y: 200, width: 80, height: 32), sourcePath: [1])
+            RawAXNode(
+                role: "AXButton", title: "Save", actions: ["AXPress"],
+                frame: FFRect(x: 100, y: 200, width: 80, height: 32), sourcePath: [1])
         ],
         sourcePath: []
     )
@@ -215,7 +263,9 @@ do {
         title: "Editor",
         children: [
             RawAXNode(role: "AXGroup", title: "New", sourcePath: [0]),
-            RawAXNode(role: "AXButton", title: "Save", actions: ["AXPress"], frame: FFRect(x: 100, y: 200, width: 80, height: 32), sourcePath: [1])
+            RawAXNode(
+                role: "AXButton", title: "Save", actions: ["AXPress"],
+                frame: FFRect(x: 100, y: 200, width: 80, height: 32), sourcePath: [1])
         ],
         sourcePath: []
     )
@@ -223,7 +273,9 @@ do {
     let r2 = AXTreeTransform.render(nextRaw, revision: 2, previous: r1)
     let save1 = r1.elements.first { $0.text == "Save" }
     let save2 = r2.elements.first { $0.text == "Save" }
-    check(save1 != nil && save2 != nil && save1!.elementID == save2!.elementID, "Save keeps stable elementID across revisions")
+    check(
+        save1 != nil && save2 != nil && save1!.elementID == save2!.elementID,
+        "Save keeps stable elementID across revisions")
 
     // Reproduce finding #31: value & action changes MUST appear in diff with updated fields
     var nextRaw3 = nextRaw
@@ -231,7 +283,9 @@ do {
     nextRaw3.children[1].actions = ["AXPress", "AXShowMenu"]
     let r3 = AXTreeTransform.render(nextRaw3, revision: 3, previous: r2)
     let diffs3 = AXTreeTransform.diff(previous: r2, current: r3)
-    check(diffs3.contains { $0.kind == .update && $0.value == "dirty" && $0.actions.contains("ShowMenu") }, "diff reports value & action changes")
+    check(
+        diffs3.contains { $0.kind == .update && $0.value == "dirty" && $0.actions.contains("ShowMenu") },
+        "diff reports value & action changes")
 
     // Reproduce finding #26 & #27: insert Delete BEFORE [Save, Cancel]; Save & Cancel MUST keep
     // their exact IDs (never transfer Save's ID to Delete!), and applyDiff MUST reconstruct exact order!
@@ -241,7 +295,8 @@ do {
         identifier: "dlg",
         children: [
             RawAXNode(role: "AXButton", title: "Save", identifier: "btn-save", actions: ["AXPress"], sourcePath: [0]),
-            RawAXNode(role: "AXButton", title: "Cancel", identifier: "btn-cancel", actions: ["AXPress"], sourcePath: [1])
+            RawAXNode(
+                role: "AXButton", title: "Cancel", identifier: "btn-cancel", actions: ["AXPress"], sourcePath: [1])
         ],
         sourcePath: []
     )
@@ -250,9 +305,11 @@ do {
         title: "Dialog",
         identifier: "dlg",
         children: [
-            RawAXNode(role: "AXButton", title: "Delete", identifier: "btn-delete", actions: ["AXPress"], sourcePath: [0]),
+            RawAXNode(
+                role: "AXButton", title: "Delete", identifier: "btn-delete", actions: ["AXPress"], sourcePath: [0]),
             RawAXNode(role: "AXButton", title: "Save", identifier: "btn-save", actions: ["AXPress"], sourcePath: [1]),
-            RawAXNode(role: "AXButton", title: "Cancel", identifier: "btn-cancel", actions: ["AXPress"], sourcePath: [2])
+            RawAXNode(
+                role: "AXButton", title: "Cancel", identifier: "btn-cancel", actions: ["AXPress"], sourcePath: [2])
         ],
         sourcePath: []
     )
@@ -301,7 +358,7 @@ do {
         title: "Win",
         identifier: "w1",
         children: [
-            RawAXNode(role: "AXGroup", enabled: false, sourcePath: [0]), // pruned!
+            RawAXNode(role: "AXGroup", enabled: false, sourcePath: [0]),  // pruned!
             RawAXNode(role: "AXButton", title: "OK", identifier: "ok-btn", actions: ["AXPress"], sourcePath: [1])
         ],
         sourcePath: []
@@ -309,8 +366,12 @@ do {
     let rsp1 = AXTreeTransform.render(spBefore, revision: 1)
     let rsp2 = AXTreeTransform.render(spAfter, revision: 2, previous: rsp1)
     let spDiffs = AXTreeTransform.diff(previous: rsp1, current: rsp2)
-    check(spDiffs.count == 1 && spDiffs[0].kind == .update && spDiffs[0].sourcePath == [1], "source-path-only change produces update diff")
-    check(AXTreeTransform.applyDiff(previous: rsp1, diffs: spDiffs) == rsp2.elements, "applyDiff reconstructs exact sourcePath")
+    check(
+        spDiffs.count == 1 && spDiffs[0].kind == .update && spDiffs[0].sourcePath == [1],
+        "source-path-only change produces update diff")
+    check(
+        AXTreeTransform.applyDiff(previous: rsp1, diffs: spDiffs) == rsp2.elements,
+        "applyDiff reconstructs exact sourcePath")
 
     // Nonunique AXIdentifier must NOT steal an existing live element's ID (#23)
     let dupIdPrev = RawAXNode(
@@ -327,7 +388,8 @@ do {
         title: "Rows",
         identifier: "win-rows",
         children: [
-            RawAXNode(role: "AXButton", title: "Inserted Row", identifier: "row-btn", actions: ["AXPress"], sourcePath: [0]),
+            RawAXNode(
+                role: "AXButton", title: "Inserted Row", identifier: "row-btn", actions: ["AXPress"], sourcePath: [0]),
             RawAXNode(role: "AXButton", title: "Row A", identifier: "row-btn", actions: ["AXPress"], sourcePath: [1])
         ],
         sourcePath: []
@@ -370,7 +432,9 @@ do {
     check(prevCopyIds.count == 3, "three identical buttons get 3 distinct IDs")
     let rSingle = AXTreeTransform.render(singleAfter, revision: 2, previous: rThree)
     let singleCopyId = rSingle.elements.first { $0.text == "Copy" }?.elementID
-    check(singleCopyId != nil && !prevCopyIds.contains(singleCopyId!), "odd duplicate count remains ambiguous and allocates fresh ID")
+    check(
+        singleCopyId != nil && !prevCopyIds.contains(singleCopyId!),
+        "odd duplicate count remains ambiguous and allocates fresh ID")
 
     // Public renderer must NEVER assign duplicate IDs when idResolver reserves ID 1 on a later node (#23)
     let noPrevTree = RawAXNode(
@@ -385,7 +449,9 @@ do {
         node.role == "AXButton" ? 1 : nil
     }
     let disjointIDs = rDisjoint.elements.map(\.elementID)
-    check(disjointIDs.count == 2 && Set(disjointIDs).count == 2 && disjointIDs[1] == 1, "idResolver reserving ID 1 on later node never collides with root allocation (got \(disjointIDs))")
+    check(
+        disjointIDs.count == 2 && Set(disjointIDs).count == 2 && disjointIDs[1] == 1,
+        "idResolver reserving ID 1 on later node never collides with root allocation (got \(disjointIDs))")
 
     // R9-#5: Pointer-dependent commands (including coordinate-free click, hold mouse, scroll) require an active display
     let ptrScripts = ["click", "hold mouse left", "scroll 100", "move 10,10"]
@@ -429,10 +495,14 @@ do {
     let rPre = AXTreeTransform.render(precomposedTree, revision: 1)
     let rDec = AXTreeTransform.render(decomposedTree, revision: 2, previous: rPre)
     let unicodeDiffs = AXTreeTransform.diff(previous: rPre, current: rDec)
-    check(unicodeDiffs.count == 1 && unicodeDiffs[0].kind == .update, "precomposed vs decomposed Unicode emits update diff (got \(unicodeDiffs.count))")
+    check(
+        unicodeDiffs.count == 1 && unicodeDiffs[0].kind == .update,
+        "precomposed vs decomposed Unicode emits update diff (got \(unicodeDiffs.count))")
     let rebuiltUnicode = AXTreeTransform.applyDiff(previous: rPre, diffs: unicodeDiffs)
     let rebuiltBytes = Array((rebuiltUnicode.first { $0.identifier == "field-1" }?.value ?? "").utf8)
-    check(rebuiltBytes == [101, 204, 129], "applyDiff reconstructs exact decomposed UTF-8 bytes [101, 204, 129] (got \(rebuiltBytes))")
+    check(
+        rebuiltBytes == [101, 204, 129],
+        "applyDiff reconstructs exact decomposed UTF-8 bytes [101, 204, 129] (got \(rebuiltBytes))")
 
     // R11-#21: Pure AX identity fallback must NOT suffer U+001F delimiter collisions between role and text
     let delimTree1 = RawAXNode(
@@ -457,12 +527,15 @@ do {
     let rDelim2 = AXTreeTransform.render(delimTree2, revision: 2, previous: rDelim1)
     let id1 = rDelim1.elements.first { $0.role == "A" }?.elementID
     let id2 = rDelim2.elements.first { $0.role == "A\u{001F}B" }?.elementID
-    check(id1 != nil && id2 != nil && id1 != id2, "U+001F delimiter collision prevented between (A, B\\u001FC) and (A\\u001FB, C)")
+    check(
+        id1 != nil && id2 != nil && id1 != id2,
+        "U+001F delimiter collision prevented between (A, B\\u001FC) and (A\\u001FB, C)")
 
     // R11-#22: Ink and polyline validation rejects (0.0, 0.0) and (-0.0, 0.0) as identical points
     var rejectedNegZeroInk = false
     do {
-        try OverlayAnnotation(id: "nz-ink", kind: .ink, points: [FFPoint(x: 0.0, y: 0.0), FFPoint(x: -0.0, y: 0.0)]).validate()
+        try OverlayAnnotation(id: "nz-ink", kind: .ink, points: [FFPoint(x: 0.0, y: 0.0), FFPoint(x: -0.0, y: 0.0)])
+            .validate()
     } catch is AnnotationValidationError {
         rejectedNegZeroInk = true
     } catch {}
@@ -478,58 +551,91 @@ do {
         sourcePath: []
     )
     let truncCapped = AXTreeTransform.render(truncRoot, revision: 1, maxElements: 5)
-    check(truncCapped.elements.count == 5 && truncCapped.truncated == true, "AXTreeTransform.render marks truncated=true when maxElements caps output")
+    check(
+        truncCapped.elements.count == 5 && truncCapped.truncated == true,
+        "AXTreeTransform.render marks truncated=true when maxElements caps output")
     let truncFull = AXTreeTransform.render(truncRoot, revision: 1, maxElements: 20)
-    check(truncFull.elements.count == 11 && truncFull.truncated == false, "AXTreeTransform.render marks truncated=false when within maxElements")
+    check(
+        truncFull.elements.count == 11 && truncFull.truncated == false,
+        "AXTreeTransform.render marks truncated=false when within maxElements")
 
     // R24-#6: RawAXNode.displayText preserves AXDescription (`label`) alongside distinct `title` (e.g. "×" + "Delete row")
     let descBtn = RawAXNode(role: "AXButton", title: "×", label: "Delete row", actions: ["AXPress"], sourcePath: [0])
     check(descBtn.displayText == "× (Delete row)", "displayText combines distinct title and AXDescription label")
     let sameDescBtn = RawAXNode(role: "AXButton", title: "Save", label: "Save", actions: ["AXPress"], sourcePath: [1])
     check(sameDescBtn.displayText == "Save", "displayText deduplicates identical title and label")
-    let nlBtn = RawAXNode(role: "AXButton", title: "Line1\r\n#5 Fake\u{2028}Line3", actions: ["AXPress"], sourcePath: [2])
-    let renderedNl = AXTreeTransform.render(RawAXNode(role: "AXWindow", title: "W", children: [nlBtn], sourcePath: []), revision: 1)
-    check(!renderedNl.textPresentation.contains("\r") && !renderedNl.textPresentation.contains("\u{2028}"), "textPresentation sanitizes all Unicode line breaks")
+    let nlBtn = RawAXNode(
+        role: "AXButton", title: "Line1\r\n#5 Fake\u{2028}Line3", actions: ["AXPress"], sourcePath: [2])
+    let renderedNl = AXTreeTransform.render(
+        RawAXNode(role: "AXWindow", title: "W", children: [nlBtn], sourcePath: []), revision: 1)
+    check(
+        !renderedNl.textPresentation.contains("\r") && !renderedNl.textPresentation.contains("\u{2028}"),
+        "textPresentation sanitizes all Unicode line breaks")
 
     // VoiceInterpreter deterministic reflex, safety barge-in, AX target, and agent-goal tests
     let vStop = VoiceInterpreter.interpret(transcript: "Stop!", isFinal: false, isGoalRunning: true)
-    check(vStop.kind == .emergencyStop && vStop.tier == .safetyReflex && vStop.fireOnPartial == true, "VoiceInterpreter triggers partial barge-in on 'Stop!'")
+    check(
+        vStop.kind == .emergencyStop && vStop.tier == .safetyReflex && vStop.fireOnPartial == true,
+        "VoiceInterpreter triggers partial barge-in on 'Stop!'")
 
     let vApprove = VoiceInterpreter.interpret(transcript: "Allow once.", isFinal: false, hasPendingConfirmation: true)
-    check(vApprove.kind == .confirmApprove && vApprove.fireOnPartial == true, "VoiceInterpreter approves pending confirmation on partial")
+    check(
+        vApprove.kind == .confirmApprove && vApprove.fireOnPartial == true,
+        "VoiceInterpreter approves pending confirmation on partial")
 
-    let vNoConfirmApprove = VoiceInterpreter.interpret(transcript: "Allow once.", isFinal: true, hasPendingConfirmation: false)
-    check(vNoConfirmApprove.kind != .confirmApprove, "VoiceInterpreter does not emit confirmApprove when no confirmation is pending")
+    let vNoConfirmApprove = VoiceInterpreter.interpret(
+        transcript: "Allow once.", isFinal: true, hasPendingConfirmation: false)
+    check(
+        vNoConfirmApprove.kind != .confirmApprove,
+        "VoiceInterpreter does not emit confirmApprove when no confirmation is pending")
 
     let vScroll = VoiceInterpreter.interpret(transcript: "Hey Freefall, scroll down a lot.")
-    check(vScroll.kind == .scroll && vScroll.scrollDirection == .down && (vScroll.scrollDelta ?? 0) <= -900, "VoiceInterpreter parses wake-word + fast scroll down")
+    check(
+        vScroll.kind == .scroll && vScroll.scrollDirection == .down && (vScroll.scrollDelta ?? 0) <= -900,
+        "VoiceInterpreter parses wake-word + fast scroll down")
 
     let vApp = VoiceInterpreter.interpret(transcript: "Open Safari.")
-    check(vApp.kind == .appActivate && vApp.target == "Safari" && vApp.tier == .desktopReflex, "VoiceInterpreter parses direct app activation")
+    check(
+        vApp.kind == .appActivate && vApp.target == "Safari" && vApp.tier == .desktopReflex,
+        "VoiceInterpreter parses direct app activation")
 
     let vMultiClause = VoiceInterpreter.interpret(transcript: "Open Notes and summarize today's checklist")
-    check(vMultiClause.kind == .agentGoal && vMultiClause.tier == .agentGoal, "VoiceInterpreter escalates multi-clause 'open ... and ...' to agentGoal")
+    check(
+        vMultiClause.kind == .agentGoal && vMultiClause.tier == .agentGoal,
+        "VoiceInterpreter escalates multi-clause 'open ... and ...' to agentGoal")
 
     let vAx = VoiceInterpreter.interpret(transcript: "Click the Export button")
-    check(vAx.kind == .axAction && vAx.target == "Export" && vAx.axActionName == "press" && vAx.speculativeWarmup == .ax, "VoiceInterpreter extracts AX target 'Export' and strips role suffix")
+    check(
+        vAx.kind == .axAction && vAx.target == "Export" && vAx.axActionName == "press" && vAx.speculativeWarmup == .ax,
+        "VoiceInterpreter extracts AX target 'Export' and strips role suffix")
 
     let vKey = VoiceInterpreter.interpret(transcript: "Press enter")
-    check(vKey.kind == .keyPress && vKey.key == "return", "VoiceInterpreter maps 'Press enter' to keyPress return, not axAction")
+    check(
+        vKey.kind == .keyPress && vKey.key == "return",
+        "VoiceInterpreter maps 'Press enter' to keyPress return, not axAction")
 
     let vType = VoiceInterpreter.interpret(transcript: "Type Hello World.")
-    check(vType.kind == .typeText && vType.text == "Hello World", "VoiceInterpreter preserves casing for typeText and strips single trailing dot")
+    check(
+        vType.kind == .typeText && vType.text == "Hello World",
+        "VoiceInterpreter preserves casing for typeText and strips single trailing dot")
 
     let vClear = VoiceInterpreter.interpret(transcript: "Clear annotations.")
     check(vClear.kind == .overlayClear && vClear.tier == .desktopReflex, "VoiceInterpreter parses overlayClear")
 
     let vDestructive = VoiceInterpreter.interpret(transcript: "Delete all files on my desktop")
-    check(vDestructive.kind == .agentGoal && vDestructive.requiresConfirmation == true, "VoiceInterpreter flags destructive spoken commands for confirmation")
+    check(
+        vDestructive.kind == .agentGoal && vDestructive.requiresConfirmation == true,
+        "VoiceInterpreter flags destructive spoken commands for confirmation")
 
     let vDictate = VoiceInterpreter.interpret(transcript: "Open Safari and click export", mode: .dictate)
-    check(vDictate.kind == .typeText && vDictate.text == "Open Safari and click export", "VoiceInterpreter routes non-safety speech to typeText in dictate mode")
+    check(
+        vDictate.kind == .typeText && vDictate.text == "Open Safari and click export",
+        "VoiceInterpreter routes non-safety speech to typeText in dictate mode")
 
     let vDictateStop = VoiceInterpreter.interpret(transcript: "Stop listening.", mode: .dictate, isFinal: false)
-    check(vDictateStop.kind == .stopListening && vDictateStop.fireOnPartial == true, "VoiceInterpreter honors 'Stop listening' even in dictate mode")
+    check(
+        vDictateStop.kind == .stopListening && vDictateStop.fireOnPartial == true,
+        "VoiceInterpreter honors 'Stop listening' even in dictate mode")
 }
 
 print("FreefallCoreTests: \(passed) passed, \(failed) failed")

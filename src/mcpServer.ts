@@ -1,16 +1,18 @@
 import crypto from "node:crypto";
 import {
-  EngineClient,
+  type EngineClient,
   MIN_SCRIPT_TIMEOUT_MS,
-  MAX_SCRIPT_TIMEOUT_MS
+  MAX_SCRIPT_TIMEOUT_MS,
+  canonicalizeSkydiveScript
 } from "./engineClient.js";
-import { TaskVFSStore, TaskState, TASK_STORE_READONLY_OPS } from "./taskStore.js";
+import { type TaskVFSStore, type TaskState, TASK_STORE_READONLY_OPS } from "./taskStore.js";
+import { APP_VERSION } from "./version.js";
 import {
   classifyStep,
   defaultRouterConfigFromEnv,
   estimateImageTokens,
   estimateTextTokens,
-  RouterContentBlock
+  type RouterContentBlock
 } from "./modelRouter.js";
 
 export interface MCPToolDefinition {
@@ -43,6 +45,10 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
         excludeOverlay: { type: "boolean" },
         requireFresh: { type: "boolean" },
         maxFrameAgeMs: { type: "number" },
+        waitMs: {
+          type: "number",
+          description: "Optional pause in ms (0-5000) before capturing so a loading page or animation can finish."
+        },
         region: {
           type: "object",
           additionalProperties: false,
@@ -59,12 +65,14 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "screen_list_displays",
-    description: "List active macOS displays with IDs, global bounds, visible (Dock/menu-bar-free) bounds, pixel dimensions, and scale factors.",
+    description:
+      "List active macOS displays with IDs, global bounds, visible (Dock/menu-bar-free) bounds, pixel dimensions, and scale factors.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} }
   },
   {
     name: "screen_list_windows",
-    description: "Enumerate macOS windows (CGWindowList) with window IDs, owner app names, PIDs, titles, bounds, and layer levels.",
+    description:
+      "Enumerate macOS windows (CGWindowList) with window IDs, owner app names, PIDs, titles, bounds, and layer levels.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -81,8 +89,14 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
       properties: {
         appName: { type: "string" },
         pid: { type: "number" },
-        maxDepth: { type: "number" },
-        maxElements: { type: "number" },
+        maxDepth: {
+          type: "number",
+          description: "Tree traversal depth (1-32, default 14; values outside range are clamped)."
+        },
+        maxElements: {
+          type: "number",
+          description: "Max returned elements (1-2000, default 350; values outside range are clamped)."
+        },
         diffOnly: { type: "boolean" },
         enableAccessibility: { type: "boolean" },
         maxWidth: { type: "number" },
@@ -92,7 +106,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "ax_action",
-    description: "Perform a direct macOS Accessibility action (press, showMenu, scrollToVisible, focus, setValue) on an #elementID bound to a snapshot revision and PID. Serialized with InputGuard.",
+    description:
+      "Perform a direct macOS Accessibility action (press, showMenu, scrollToVisible, focus, setValue) on an #elementID bound to a snapshot revision and PID. Serialized with InputGuard.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -109,7 +124,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "app_activate",
-    description: "Bring a running macOS application to the foreground by exact bundle ID, exact name, or unique partial name and enable its accessibility tree. Serialized with InputGuard.",
+    description:
+      "Bring a running macOS application to the foreground by exact bundle ID, exact name, or unique partial name and enable its accessibility tree. Serialized with InputGuard.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -118,8 +134,23 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
     }
   },
   {
+    name: "open_url",
+    description:
+      "Open an http:// or https:// URL directly via macOS NSWorkspace (prefer this over cmd+l + typing URLs). Optionally specify target browser/app name or bundle ID.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        url: { type: "string" },
+        app: { type: "string" }
+      },
+      required: ["url"]
+    }
+  },
+  {
     name: "input_move",
-    description: "Move the cursor smoothly in full-picture pixel coordinates (or relative offsets).",
+    description:
+      "Move the cursor smoothly in full-picture pixel coordinates (or relative offsets). Coordinates use picture space for maxWidth (default 1440); pass matching maxWidth when using coordinates from a custom-width screen_capture.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -136,7 +167,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "input_click",
-    description: "Click at full-picture pixel coordinates (both x and y required if moving) or current pointer location (omit both x and y). Supports left/right/middle and single/double/triple click.",
+    description:
+      "Click at full-picture pixel coordinates (both x and y required if moving) or current pointer location (omit both x and y). Coordinates use picture space for maxWidth (default 1440); pass matching maxWidth when using coordinates from a custom-width screen_capture. Supports left/right/middle and single/double/triple click.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -152,7 +184,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "input_drag",
-    description: "Drag from (fromX, fromY) to (toX, toY) with optional curved waypoints in picture coordinates. Entire path is validated before mouse-down.",
+    description:
+      "Drag from (fromX, fromY) to (toX, toY) with optional curved waypoints in picture coordinates. Entire path is validated before mouse-down.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -175,13 +208,18 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "input_scroll",
-    description: "Scroll at the current mouse location by pixel deltas dy (vertical) and dx (horizontal).",
+    description:
+      "Scroll by pixel deltas dy (vertical: negative scrolls DOWN to reveal lower content, positive scrolls UP; use pixel magnitudes like -400 to -700, not tiny line counts like -3) and dx (horizontal). Optionally pass both x and y (in picture coordinates matching maxWidth, default 1440) to move the pointer over the target scrollable pane before scrolling.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         dy: { type: "number" },
-        dx: { type: "number" }
+        dx: { type: "number" },
+        x: { type: "number" },
+        y: { type: "number" },
+        displayId: { type: "number" },
+        maxWidth: { type: "number" }
       },
       required: ["dy"]
     }
@@ -201,13 +239,16 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "input_type",
-    description: "Type Unicode text (surrogate-pair safe, with physical Return/Tab for \\n and \\t). Requires no keys/modifiers currently held.",
+    description:
+      "Type Unicode text (surrogate-pair safe, with physical Return/Tab for \\n and \\t). Requires no keys/modifiers currently held. During autonomous runs, blocks typing into non-editable elements unless allowUnfocused:true is set.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         text: { type: "string" },
-        timeoutMs: { type: "number" }
+        timeoutMs: { type: "number" },
+        allowUnfocused: { type: "boolean" },
+        requireEditableFocus: { type: "boolean" }
       },
       required: ["text"]
     }
@@ -235,7 +276,10 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
       type: "object",
       additionalProperties: false,
       properties: {
-        kind: { type: "string", enum: ["box", "rect", "fill", "circle", "arc", "line", "arrow", "polyline", "ink", "label", "platter"] },
+        kind: {
+          type: "string",
+          enum: ["box", "rect", "fill", "circle", "arc", "line", "arrow", "polyline", "ink", "label", "platter"]
+        },
         id: { type: "string" },
         x: { type: "number" },
         y: { type: "number" },
@@ -256,7 +300,22 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
         tint: { type: "string" },
         width: { type: "number" },
         text: { type: "string" },
-        style: { type: "string", enum: ["largeTitle", "title1", "title2", "title3", "headline", "body", "callout", "subheadline", "footnote", "caption1", "caption2"] },
+        style: {
+          type: "string",
+          enum: [
+            "largeTitle",
+            "title1",
+            "title2",
+            "title3",
+            "headline",
+            "body",
+            "callout",
+            "subheadline",
+            "footnote",
+            "caption1",
+            "caption2"
+          ]
+        },
         fontSize: { type: "number" },
         fontName: { type: "string" },
         emphasized: { type: "boolean" },
@@ -289,7 +348,7 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   {
     name: "run_script",
     description:
-      "Execute a serialized multi-line batch of Skydive-DSL desktop & overlay commands atomically with InputGuard human-conflict protection.",
+      "Execute a serialized multi-line batch of Skydive-DSL desktop & overlay commands atomically with InputGuard human-conflict protection. Syntax: click x,y | right_click x,y | double_click x,y | move x,y | scroll dy [dx] | press cmd+k | text hello | sleep 200 | release.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -298,7 +357,9 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
         dryRun: { type: "boolean" },
         displayId: { type: "number" },
         maxWidth: { type: "number" },
-        timeoutMs: { type: "number" }
+        timeoutMs: { type: "number" },
+        allowUnfocused: { type: "boolean" },
+        requireEditableFocus: { type: "boolean" }
       },
       required: ["script"]
     }
@@ -314,7 +375,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "safety_status",
-    description: "Inspect InputGuard state (active, interrupted latch, generation, shuttingDown, reason, secureInputActive, heldKeys, heldButtons, pendingConfirmationId) or explicitly clear an interrupt latch.",
+    description:
+      "Inspect InputGuard state (active, interrupted latch, generation, shuttingDown, reason, secureInputActive, heldKeys, heldButtons, pendingConfirmationId) or explicitly clear an interrupt latch.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -323,7 +385,8 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
   },
   {
     name: "confirm_respond",
-    description: "Approve or cancel a pending fail-closed `confirm` prompt. Requires the exact non-empty confirmation `id`.",
+    description:
+      "Approve or cancel a pending fail-closed `confirm` prompt. Requires the exact non-empty confirmation `id`.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -344,7 +407,18 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
       properties: {
         op: {
           type: "string",
-          enum: ["task_create", "task_state", "task_get", "task_list", "vfs_list", "vfs_write", "vfs_append", "vfs_read", "vfs_patch", "vfs_search"]
+          enum: [
+            "task_create",
+            "task_state",
+            "task_get",
+            "task_list",
+            "vfs_list",
+            "vfs_write",
+            "vfs_append",
+            "vfs_read",
+            "vfs_patch",
+            "vfs_search"
+          ]
         },
         title: { type: "string" },
         request: { type: "string" },
@@ -383,17 +457,78 @@ export const MCP_TOOLS: MCPToolDefinition[] = [
         toolNames: { type: "array", items: { type: "string" } }
       }
     }
+  },
+  {
+    name: "voice_start",
+    description:
+      "Start ultra-low-latency on-device macOS voice-to-text streaming and live interpretation/reaction (Apple Neural Engine DictationTranscriber + speculative fast first-word accelerator).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        mode: { type: "string", enum: ["live_react", "dictate", "transcribe_only"] },
+        locale: { type: "string" },
+        autoEndpointMs: { type: "number" },
+        partialReact: { type: "boolean" },
+        continuous: { type: "boolean" },
+        spokenFeedback: { type: "boolean" },
+        speculativeFirstPartial: { type: "boolean" }
+      }
+    }
+  },
+  {
+    name: "voice_stop",
+    description: "Stop live microphone listening and immediately finalize any in-flight spoken utterance.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} }
+  },
+  {
+    name: "voice_status",
+    description:
+      "Inspect live voice-to-text state (transcript, audio RMS level, VAD speech activity, live interpreted intent, latency metrics, mic permission) and optionally poll incremental voice events since `sinceSeq`.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sinceSeq: { type: "number" },
+        limit: { type: "number" }
+      }
+    }
+  },
+  {
+    name: "voice_interpret",
+    description:
+      "Deterministically interpret a spoken transcript in sub-millisecond time into structured safety reflex, direct desktop/AX/overlay reflex, or tiered agent goal intent.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        transcript: { type: "string" },
+        mode: { type: "string", enum: ["live_react", "dictate", "transcribe_only"] },
+        isFinal: { type: "boolean" }
+      },
+      required: ["transcript"]
+    }
+  },
+  {
+    name: "voice_speak",
+    description:
+      "Speak brief low-latency native macOS TTS feedback (automatically interrupts immediately if the user starts talking).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        text: { type: "string" },
+        rate: { type: "number" },
+        stop: { type: "boolean" }
+      }
+    }
   }
 ];
 
 const TOOLS_BY_NAME = new Map<string, MCPToolDefinition>(MCP_TOOLS.map((t) => [t.name, t]));
 
 /** Strict recursive schema validator for tool arguments (prevents null/wrong-type coercion #13). */
-function validateAgainstSchema(
-  value: unknown,
-  schema: Record<string, unknown>,
-  fieldPath: string
-): void {
+function validateAgainstSchema(value: unknown, schema: Record<string, unknown>, fieldPath: string): void {
   if (value === null || value === undefined) {
     throw new ProtocolError(-32602, `Invalid value for ${fieldPath}: cannot be null or undefined.`);
   }
@@ -406,13 +541,13 @@ function validateAgainstSchema(
     const props = (schema.properties as Record<string, Record<string, unknown>>) ?? {};
     const required = (schema.required as string[]) ?? [];
     for (const reqKey of required) {
-      if (!Object.prototype.hasOwnProperty.call(obj, reqKey) || obj[reqKey] === undefined) {
+      if (!Object.hasOwn(obj, reqKey) || obj[reqKey] === undefined) {
         throw new ProtocolError(-32602, `Missing required parameter '${fieldPath}.${reqKey}'.`);
       }
     }
     if (schema.additionalProperties === false) {
       for (const k of Object.keys(obj)) {
-        if (!Object.prototype.hasOwnProperty.call(props, k)) {
+        if (!Object.hasOwn(props, k)) {
           throw new ProtocolError(-32602, `Disallowed parameter '${k}' in ${fieldPath}.`);
         }
       }
@@ -440,7 +575,10 @@ function validateAgainstSchema(
     }
     const enumVals = schema.enum as string[] | undefined;
     if (enumVals && !enumVals.includes(value)) {
-      throw new ProtocolError(-32602, `Invalid value '${value}' for ${fieldPath}. Expected one of: ${enumVals.join(", ")}.`);
+      throw new ProtocolError(
+        -32602,
+        `Invalid value '${value}' for ${fieldPath}. Expected one of: ${enumVals.join(", ")}.`
+      );
     }
   } else if (expectedType === "number") {
     if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -472,16 +610,9 @@ const MUTATING_MCP_TOOLS = new Set([
   "app_activate"
 ]);
 
-const EMERGENCY_MCP_TOOLS = new Set([
-  "safety_status",
-  "input_release",
-  "confirm_respond"
-]);
+const EMERGENCY_MCP_TOOLS = new Set(["safety_status", "input_release", "confirm_respond"]);
 
-const ASYNC_CONTROL_MCP_TOOLS = new Set([
-  "overlay_list",
-  "permissions_status"
-]);
+const ASYNC_CONTROL_MCP_TOOLS = new Set(["overlay_list", "permissions_status"]);
 
 function isDSLNewlineCode(code: number): boolean {
   return (
@@ -638,12 +769,14 @@ const TOOL_INTEGER_ARGS: Record<string, Set<string>> = {
   input_move: new Set(["displayId", "maxWidth"]),
   input_click: new Set(["count", "displayId", "maxWidth"]),
   input_drag: new Set(["displayId", "maxWidth", "timeoutMs"]),
-  input_scroll: new Set(["dy", "dx"]),
+  input_scroll: new Set(["dy", "dx", "displayId", "maxWidth"]),
   input_type: new Set(["timeoutMs"]),
   overlay_draw: new Set(["displayId", "maxWidth"]),
   run_script: new Set(["displayId", "maxWidth", "timeoutMs"]),
   task_store: new Set(["id", "offset", "limit", "charOffset"]),
-  route_step: new Set(["consecutiveFailures", "maxFastRetries"])
+  route_step: new Set(["consecutiveFailures", "maxFastRetries"]),
+  voice_start: new Set(["autoEndpointMs"]),
+  voice_status: new Set(["sinceSeq", "limit"])
 };
 
 /**
@@ -658,28 +791,26 @@ export function parseJsonRpcMessageStrict(rawJson: string): {
   numSources: WeakMap<object, Map<string, string>>;
 } {
   const numSources = new WeakMap<object, Map<string, string>>();
-  const parsed = JSON.parse(rawJson, function (
-    this: unknown,
-    key: string,
-    value: unknown,
-    context?: { source?: string }
-  ) {
-    if (
-      typeof value === "number" &&
-      context &&
-      typeof context.source === "string" &&
-      this !== null &&
-      typeof this === "object"
-    ) {
-      let map = numSources.get(this as object);
-      if (!map) {
-        map = new Map<string, string>();
-        numSources.set(this as object, map);
+  const parsed = JSON.parse(
+    rawJson,
+    function (this: unknown, key: string, value: unknown, context?: { source?: string }) {
+      if (
+        typeof value === "number" &&
+        context &&
+        typeof context.source === "string" &&
+        this !== null &&
+        typeof this === "object"
+      ) {
+        let map = numSources.get(this as object);
+        if (!map) {
+          map = new Map<string, string>();
+          numSources.set(this as object, map);
+        }
+        map.set(key, context.source);
       }
-      map.set(key, context.source);
+      return value;
     }
-    return value;
-  });
+  );
 
   let invalidNumericId = false;
   let invalidCancelRequestId = false;
@@ -692,7 +823,7 @@ export function parseJsonRpcMessageStrict(rawJson: string): {
       }
     }
     if (
-      !Object.prototype.hasOwnProperty.call(root, "id") &&
+      !Object.hasOwn(root, "id") &&
       root.method === "notifications/cancelled" &&
       root.params !== null &&
       typeof root.params === "object" &&
@@ -936,8 +1067,6 @@ class BoundedStdoutWriter {
       this.refreshStallTimer();
       if (!this.waitingDrain) {
         this.flush();
-      } else if (this.queueLength === 0 && !this.waitingDrain && this.inFlight === null) {
-        this.notifyIdle();
       }
     });
 
@@ -1036,7 +1165,7 @@ export class FreefallMCPServer {
     }
 
     const req = raw as Record<string, unknown>;
-    const hasId = Object.prototype.hasOwnProperty.call(req, "id");
+    const hasId = Object.hasOwn(req, "id");
     const id = hasId ? req.id : undefined;
 
     if (hasId && id !== null && typeof id !== "string" && (typeof id !== "number" || !Number.isSafeInteger(id))) {
@@ -1086,7 +1215,10 @@ export class FreefallMCPServer {
       return null;
     }
 
-    if (req.params !== undefined && (req.params === null || typeof req.params !== "object" || Array.isArray(req.params))) {
+    if (
+      req.params !== undefined &&
+      (req.params === null || typeof req.params !== "object" || Array.isArray(req.params))
+    ) {
       return {
         jsonrpc: "2.0",
         id,
@@ -1177,7 +1309,7 @@ export class FreefallMCPServer {
             result: {
               protocolVersion: "2024-11-05",
               capabilities: { tools: {} },
-              serverInfo: { name: "freefall-mcp", version: "0.1.0" }
+              serverInfo: { name: "freefall-mcp", version: APP_VERSION }
             }
           };
 
@@ -1266,23 +1398,40 @@ export class FreefallMCPServer {
   }
 
   /** Public validated tool invocation entry point for in-process runners (e.g. `TieredAgentRunner`). */
-  async invokeTool(
-    name: string,
-    args: Record<string, unknown>,
-    signal?: AbortSignal
-  ): Promise<RouterContentBlock[]> {
+  async invokeTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<RouterContentBlock[]> {
     const toolDef = TOOLS_BY_NAME.get(name);
     if (!toolDef) {
       throw new ProtocolError(-32602, `Unknown tool: '${name}'.`);
     }
     validateAgainstSchema(args, toolDef.inputSchema, `arguments(${name})`);
     const rawBlocks = await this.executeTool(name, args, undefined, signal);
+    let capturedWidth: number | undefined;
+    let capturedHeight: number | undefined;
+    if (name === "screen_capture") {
+      for (const b of rawBlocks) {
+        if (b.type === "text" && typeof b.text === "string") {
+          try {
+            const meta = JSON.parse(b.text) as Record<string, unknown>;
+            if (typeof meta.pictureWidth === "number" && Number.isFinite(meta.pictureWidth)) {
+              capturedWidth = meta.pictureWidth;
+            }
+            if (typeof meta.pictureHeight === "number" && Number.isFinite(meta.pictureHeight)) {
+              capturedHeight = meta.pictureHeight;
+            }
+          } catch {
+            // ignore non-JSON text
+          }
+        }
+      }
+    }
     return rawBlocks.map((b) =>
       b.type === "image"
         ? {
             type: "image",
             data: typeof b.data === "string" ? b.data : "",
-            mimeType: typeof b.mimeType === "string" ? b.mimeType : "image/jpeg"
+            mimeType: typeof b.mimeType === "string" ? b.mimeType : "image/jpeg",
+            ...(capturedWidth !== undefined ? { width: capturedWidth } : {}),
+            ...(capturedHeight !== undefined ? { height: capturedHeight } : {})
           }
         : {
             type: "text",
@@ -1312,7 +1461,10 @@ export class FreefallMCPServer {
         if (typeof v === "number") {
           const src = argLexemes?.get(k);
           if (!isExactSafeIntegerLexeme(src, v)) {
-            throw new ProtocolError(-32602, `Tool '${name}' integer parameter '${k}' must be an exact canonical safe integer.`);
+            throw new ProtocolError(
+              -32602,
+              `Tool '${name}' integer parameter '${k}' must be an exact canonical safe integer.`
+            );
           }
         }
       }
@@ -1332,9 +1484,11 @@ export class FreefallMCPServer {
         consecutiveFailures: typeof args.consecutiveFailures === "number" ? args.consecutiveFailures : undefined,
         maxFastRetries: typeof args.maxFastRetries === "number" ? args.maxFastRetries : undefined,
         hasActivePlan: typeof args.hasActivePlan === "boolean" ? args.hasActivePlan : undefined,
-        requiresVisualGrounding: typeof args.requiresVisualGrounding === "boolean" ? args.requiresVisualGrounding : undefined,
+        requiresVisualGrounding:
+          typeof args.requiresVisualGrounding === "boolean" ? args.requiresVisualGrounding : undefined,
         hasSafetyInterrupt: typeof args.hasSafetyInterrupt === "boolean" ? args.hasSafetyInterrupt : undefined,
-        hasPendingConfirmation: typeof args.hasPendingConfirmation === "boolean" ? args.hasPendingConfirmation : undefined,
+        hasPendingConfirmation:
+          typeof args.hasPendingConfirmation === "boolean" ? args.hasPendingConfirmation : undefined,
         outcomeUnknown: typeof args.outcomeUnknown === "boolean" ? args.outcomeUnknown : undefined,
         isDestructive: typeof args.isDestructive === "boolean" ? args.isDestructive : undefined,
         toolNames: Array.isArray(args.toolNames) ? (args.toolNames as string[]) : undefined
@@ -1365,6 +1519,30 @@ export class FreefallMCPServer {
     }
 
     if (name === "screen_capture") {
+      let captureArgs: Record<string, unknown> = args;
+      if (typeof args.waitMs === "number" && Number.isFinite(args.waitMs)) {
+        const clampedWait = Math.max(0, Math.min(5_000, Math.floor(args.waitMs)));
+        if (clampedWait > 0) {
+          await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(new Error("Operation was cancelled"));
+              return;
+            }
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new Error("Operation was cancelled"));
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve();
+            }, clampedWait);
+            timer.unref();
+            signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        const { waitMs: _omitWait, ...rest } = args;
+        captureArgs = rest;
+      }
       const res = await this.client.call<{
         displayId: number;
         displayBounds: unknown;
@@ -1382,7 +1560,7 @@ export class FreefallMCPServer {
         frameAgeMs: number;
         usedLiveStream: boolean;
         base64Data?: string;
-      }>("screen.capture", args, { signal });
+      }>("screen.capture", captureArgs, { signal });
 
       if (!res.base64Data) {
         throw new Error("screen_capture returned no image data.");
@@ -1422,6 +1600,30 @@ export class FreefallMCPServer {
       }
     }
 
+    if (name === "input_scroll") {
+      const hasX = args.x !== undefined;
+      const hasY = args.y !== undefined;
+      if (hasX !== hasY) {
+        throw new ProtocolError(-32602, "input_scroll requires either both x and y or neither.");
+      }
+      if (hasX && hasY) {
+        const moveArgs: Record<string, unknown> = {
+          x: args.x,
+          y: args.y,
+          speed: "fast"
+        };
+        if (args.displayId !== undefined) moveArgs.displayId = args.displayId;
+        if (args.maxWidth !== undefined) moveArgs.maxWidth = args.maxWidth;
+        if (operationId) moveArgs.operationId = `${operationId}-move`;
+        await this.client.call("input.move", moveArgs, { signal });
+      }
+      const scrollArgs: Record<string, unknown> = { dy: args.dy };
+      if (args.dx !== undefined) scrollArgs.dx = args.dx;
+      if (operationId) scrollArgs.operationId = operationId;
+      const res = await this.client.call("input.scroll", scrollArgs, { signal });
+      return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+    }
+
     if (name === "confirm_respond") {
       const idStr = String(args.id ?? "").trim();
       if (!idStr) {
@@ -1435,12 +1637,37 @@ export class FreefallMCPServer {
       return [{ type: "text", text: JSON.stringify(res, null, 2) }];
     }
 
+    if (name === "voice_status") {
+      if (args.sinceSeq !== undefined || args.limit !== undefined) {
+        const res = await this.client.call("voice.poll", args, { signal });
+        return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+      }
+      const res = await this.client.call("voice.status", {}, { signal });
+      return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+    }
+
+    if (name === "voice_speak") {
+      if (args.stop === true) {
+        const res = await this.client.call("voice.stop_speaking", {}, { signal });
+        return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+      }
+      const text = typeof args.text === "string" ? args.text.trim() : "";
+      if (!text) {
+        throw new ProtocolError(-32602, "voice_speak requires non-empty 'text' unless 'stop: true' is set.");
+      }
+      const speakArgs: Record<string, unknown> = { text };
+      if (args.rate !== undefined) speakArgs.rate = args.rate;
+      const res = await this.client.call("voice.speak", speakArgs, { signal });
+      return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+    }
+
     const rpcMap: Record<string, string> = {
       screen_list_displays: "screen.list_displays",
       screen_list_windows: "screen.list_windows",
       ax_snapshot: "ax.snapshot",
       ax_action: "ax.action",
       app_activate: "app.activate",
+      open_url: "app.open_url",
       input_move: "input.move",
       input_click: "input.click",
       input_drag: "input.drag",
@@ -1454,7 +1681,10 @@ export class FreefallMCPServer {
       overlay_list: "overlay.list",
       run_script: "script.run",
       permissions_status: "permissions.status",
-      confirm_respond: "confirm.respond"
+      confirm_respond: "confirm.respond",
+      voice_start: "voice.start",
+      voice_stop: "voice.stop",
+      voice_interpret: "voice.interpret"
     };
 
     const rpcMethod = rpcMap[name];
@@ -1463,10 +1693,23 @@ export class FreefallMCPServer {
     }
     let callTimeoutMs: number | undefined;
     let cleanedArgs = args;
+    if (name === "ax_snapshot") {
+      const next: Record<string, unknown> = { ...args };
+      if (typeof next.maxDepth === "number" && Number.isFinite(next.maxDepth)) {
+        next.maxDepth = Math.min(32, Math.max(1, Math.floor(next.maxDepth)));
+      }
+      if (typeof next.maxElements === "number" && Number.isFinite(next.maxElements)) {
+        next.maxElements = Math.min(2000, Math.max(1, Math.floor(next.maxElements)));
+      }
+      cleanedArgs = next;
+    }
+    if (name === "run_script" && typeof cleanedArgs.script === "string") {
+      cleanedArgs = { ...cleanedArgs, script: canonicalizeSkydiveScript(cleanedArgs.script) };
+    }
     if (name === "run_script" || name === "input_type" || name === "input_drag") {
       // Only pass `timeoutMs` to `EngineClient.call` when explicitly supplied by the caller so that
       // `EngineClient` computes dynamic timeouts AFTER connect-time `input.settings` priming (R15 #6)!
-      const explicitTimeout = args.timeoutMs;
+      const explicitTimeout = cleanedArgs.timeoutMs;
       if (explicitTimeout !== undefined) {
         if (
           typeof explicitTimeout !== "number" ||
@@ -1481,8 +1724,8 @@ export class FreefallMCPServer {
         }
         callTimeoutMs = explicitTimeout;
       }
-      if (Object.prototype.hasOwnProperty.call(args, "timeoutMs")) {
-        const { timeoutMs: _omit, ...rest } = args;
+      if (Object.hasOwn(cleanedArgs, "timeoutMs")) {
+        const { timeoutMs: _omit, ...rest } = cleanedArgs;
         cleanedArgs = rest;
       }
     }
@@ -1492,7 +1735,8 @@ export class FreefallMCPServer {
       wireArgs,
       callTimeoutMs !== undefined ? { signal, timeoutMs: callTimeoutMs } : { signal }
     );
-    return [{ type: "text", text: JSON.stringify(res, null, 2) }];
+    // Avoid pretty-printing giant AX snapshots (saves ~40-50% bytes immediately; runner further compacts for model!)
+    return [{ type: "text", text: name === "ax_snapshot" ? JSON.stringify(res) : JSON.stringify(res, null, 2) }];
   }
 
   /**
@@ -1569,11 +1813,7 @@ export class FreefallMCPServer {
 
     switch (op) {
       case "task_create":
-        return this.store.createTask(
-          requireStr("title"),
-          requireStr("request"),
-          optionalState("state") ?? "active"
-        );
+        return this.store.createTask(requireStr("title"), requireStr("request"), optionalState("state") ?? "active");
       case "task_state": {
         const tid = optionalSafePositiveInt("id");
         if (tid === null) throw new ProtocolError(-32602, "task_state requires positive safe integer 'id'.");
@@ -1642,7 +1882,8 @@ export class FreefallMCPServer {
         rawLine = strictUtf8Decoder.decode(lineBuf);
       } catch {
         stdoutWriter.enqueue(
-          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid UTF-8" } }) + "\n"
+          JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid UTF-8" } }) +
+            "\n"
         );
         return;
       }
@@ -1690,7 +1931,9 @@ export class FreefallMCPServer {
             const serialized = JSON.stringify(reply) + "\n";
             const replyBytes = Buffer.byteLength(serialized, "utf8");
             const safeId =
-              reply.id === null || typeof reply.id === "number" || (typeof reply.id === "string" && reply.id.length <= 4096)
+              reply.id === null ||
+              typeof reply.id === "number" ||
+              (typeof reply.id === "string" && reply.id.length <= 4096)
                 ? reply.id
                 : null;
             if (replyBytes > MAX_MCP_RESPONSE_BYTES) {

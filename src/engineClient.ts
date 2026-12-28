@@ -24,7 +24,6 @@ export function cursorSpeedDurationMs(speed?: string): number {
       return 450;
     case "fast":
       return 50;
-    case "balanced":
     default:
       return 180;
   }
@@ -38,7 +37,11 @@ export function computeInputTypeTimeoutMs(
   pressMs = DEFAULT_PRESS_MS
 ): number {
   if (explicitTimeoutMs !== undefined) {
-    if (!Number.isSafeInteger(explicitTimeoutMs) || explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS || explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS) {
+    if (
+      !Number.isSafeInteger(explicitTimeoutMs) ||
+      explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS ||
+      explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS
+    ) {
       throw new Error(`timeoutMs must be an integer between ${MIN_SCRIPT_TIMEOUT_MS} and ${MAX_SCRIPT_TIMEOUT_MS}.`);
     }
     return explicitTimeoutMs;
@@ -78,7 +81,11 @@ export function computeInputDragTimeoutMs(
   baseTimeoutMs = 30_000
 ): number {
   if (explicitTimeoutMs !== undefined) {
-    if (!Number.isSafeInteger(explicitTimeoutMs) || explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS || explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS) {
+    if (
+      !Number.isSafeInteger(explicitTimeoutMs) ||
+      explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS ||
+      explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS
+    ) {
       throw new Error(`timeoutMs must be an integer between ${MIN_SCRIPT_TIMEOUT_MS} and ${MAX_SCRIPT_TIMEOUT_MS}.`);
     }
     return explicitTimeoutMs;
@@ -96,6 +103,65 @@ export function isExactSafeIntegerLexeme(source: string | undefined, value: numb
 }
 
 export const DSL_NEWLINE_REGEX = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
+
+const CLICK_ALIAS_VERBS = new Set([
+  "click",
+  "left_click",
+  "right_click",
+  "double_click",
+  "triple_click",
+  "middle_click"
+]);
+
+/**
+ * Canonicalizes intuitive Skydive DSL aliases into exact engine syntax BEFORE risk inspection,
+ * repeat-click tracking, and execution (so safety gates always inspect the exact script that runs):
+ * - `wait <ms>` -> `sleep <ms>`
+ * - `type <raw>` -> `text <raw>` (preserving raw quotes verbatim)
+ * - `<clickVerb> x, y` -> `<clickVerb> x,y`
+ * - `<clickVerb> x y` -> `<clickVerb> x,y` ONLY when at least one coordinate is >= 10 (leaving small
+ *   click counts like `click 300,400 2` and `click 2 3` untouched).
+ */
+export function canonicalizeSkydiveScript(script: string): string {
+  const lines = script.split(DSL_NEWLINE_REGEX);
+  const out: string[] = [];
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+      out.push(raw);
+      continue;
+    }
+    // 1. Raw `type <rest>` -> `text <rest>` (preserving odd quotes verbatim, matching Swift `text`)
+    const typeMatch = /^type(?:([ \t]+)([\s\S]*))?$/i.exec(trimmed);
+    if (typeMatch) {
+      out.push(typeMatch[1] ? `text${typeMatch[1]}${typeMatch[2] ?? ""}` : "text");
+      continue;
+    }
+    // 2. `wait` -> `sleep`
+    const waitMatch = /^wait(?:([ \t]+)([\s\S]*))?$/i.exec(trimmed);
+    if (waitMatch) {
+      out.push(waitMatch[1] ? `sleep${waitMatch[1]}${waitMatch[2] ?? ""}` : "sleep");
+      continue;
+    }
+    // 3. Click coordinate spacing fixes (`click 270, 300` and `click 270 300`)
+    const spacedCommaClick = /^([a-z_]+)[ \t]+(-?\d+(?:\.\d+)?),[ \t]+(-?\d+(?:\.\d+)?)([\s\S]*)$/i.exec(trimmed);
+    if (spacedCommaClick && CLICK_ALIAS_VERBS.has(spacedCommaClick[1].toLowerCase())) {
+      out.push(`${spacedCommaClick[1]} ${spacedCommaClick[2]},${spacedCommaClick[3]}${spacedCommaClick[4]}`);
+      continue;
+    }
+    const twoNumClick = /^([a-z_]+)[ \t]+(-?\d+(?:\.\d+)?)[ \t]+(-?\d+(?:\.\d+)?)([ \t]+[\s\S]*)?$/i.exec(trimmed);
+    if (twoNumClick && CLICK_ALIAS_VERBS.has(twoNumClick[1].toLowerCase())) {
+      const n1 = Number(twoNumClick[2]);
+      const n2 = Number(twoNumClick[3]);
+      if (Number.isFinite(n1) && Number.isFinite(n2) && (Math.abs(n1) >= 10 || Math.abs(n2) >= 10)) {
+        out.push(`${twoNumClick[1]} ${twoNumClick[2]},${twoNumClick[3]}${twoNumClick[4] ?? ""}`);
+        continue;
+      }
+    }
+    out.push(raw);
+  }
+  return out.join("\n");
+}
 
 export function tokenizeScriptLine(line: string): string[] | null {
   const tokens: string[] = [];
@@ -155,7 +221,11 @@ export function computeScriptTimeoutMs(
   defaultMoveMs = DEFAULT_CURSOR_SPEED_MS
 ): number {
   if (explicitTimeoutMs !== undefined) {
-    if (!Number.isSafeInteger(explicitTimeoutMs) || explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS || explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS) {
+    if (
+      !Number.isSafeInteger(explicitTimeoutMs) ||
+      explicitTimeoutMs < MIN_SCRIPT_TIMEOUT_MS ||
+      explicitTimeoutMs > MAX_SCRIPT_TIMEOUT_MS
+    ) {
       throw new Error(`timeoutMs must be an integer between ${MIN_SCRIPT_TIMEOUT_MS} and ${MAX_SCRIPT_TIMEOUT_MS}.`);
     }
     return explicitTimeoutMs;
@@ -553,12 +623,7 @@ class SocketConnection {
     const numSources = new WeakMap<object, Map<string, string>>();
     let raw: unknown;
     try {
-      raw = JSON.parse(line, function (
-        this: unknown,
-        key: string,
-        value: unknown,
-        context?: { source?: string }
-      ) {
+      raw = JSON.parse(line, function (this: unknown, key: string, value: unknown, context?: { source?: string }) {
         if (
           typeof value === "number" &&
           (key === "id" || key === "code") &&
@@ -586,27 +651,29 @@ class SocketConnection {
     }
     const msg = raw as Record<string, unknown>;
     if (msg.jsonrpc !== "2.0") {
-      this.failAndClose(new Error("Malformed JSON-RPC response (invalid jsonrpc version) received from freefall-engine"));
+      this.failAndClose(
+        new Error("Malformed JSON-RPC response (invalid jsonrpc version) received from freefall-engine")
+      );
       return;
     }
-    const hasId = Object.prototype.hasOwnProperty.call(msg, "id");
+    const hasId = Object.hasOwn(msg, "id");
     const id = msg.id;
     const idLexeme = numSources.get(msg)?.get("id");
     const validId =
       hasId &&
-      (id === null ||
-        typeof id === "string" ||
-        (typeof id === "number" && isExactSafeIntegerLexeme(idLexeme, id)));
+      (id === null || typeof id === "string" || (typeof id === "number" && isExactSafeIntegerLexeme(idLexeme, id)));
     if (!validId) {
       this.failAndClose(new Error("Malformed JSON-RPC response (invalid id) received from freefall-engine"));
       return;
     }
 
-    const hasResult = Object.prototype.hasOwnProperty.call(msg, "result");
-    const hasError = Object.prototype.hasOwnProperty.call(msg, "error");
+    const hasResult = Object.hasOwn(msg, "result");
+    const hasError = Object.hasOwn(msg, "error");
     if (hasResult === hasError) {
       this.failAndClose(
-        new Error("Malformed JSON-RPC response (must contain exclusively result or error) received from freefall-engine")
+        new Error(
+          "Malformed JSON-RPC response (must contain exclusively result or error) received from freefall-engine"
+        )
       );
       return;
     }
@@ -652,7 +719,9 @@ class SocketConnection {
       this.activeOperationIds.delete(entry.opId);
     }
     if (parsedError) {
-      const rpcErr = new Error(`freefall-engine error (${parsedError.code}): ${parsedError.message}`) as Error & { rpcCode?: number };
+      const rpcErr = new Error(`freefall-engine error (${parsedError.code}): ${parsedError.message}`) as Error & {
+        rpcCode?: number;
+      };
       rpcErr.rpcCode = parsedError.code;
       entry.reject(rpcErr);
     } else {
@@ -765,10 +834,20 @@ export class EngineClient {
     return promise.then((res) => {
       if (res && typeof res === "object") {
         const obj = res as Record<string, unknown>;
-        if (typeof obj.textEventMilliseconds === "number" && Number.isFinite(obj.textEventMilliseconds) && obj.textEventMilliseconds >= 1 && obj.textEventMilliseconds <= 1000) {
+        if (
+          typeof obj.textEventMilliseconds === "number" &&
+          Number.isFinite(obj.textEventMilliseconds) &&
+          obj.textEventMilliseconds >= 1 &&
+          obj.textEventMilliseconds <= 1000
+        ) {
           this.lastKnownTextEventMs = obj.textEventMilliseconds;
         }
-        if (typeof obj.pressMilliseconds === "number" && Number.isFinite(obj.pressMilliseconds) && obj.pressMilliseconds >= 5 && obj.pressMilliseconds <= 5000) {
+        if (
+          typeof obj.pressMilliseconds === "number" &&
+          Number.isFinite(obj.pressMilliseconds) &&
+          obj.pressMilliseconds >= 5 &&
+          obj.pressMilliseconds <= 5000
+        ) {
           this.lastKnownPressMs = obj.pressMilliseconds;
         }
         if (typeof obj.cursorSpeed === "string") {
@@ -793,7 +872,12 @@ export class EngineClient {
     "safety.interrupt",
     "safety.clear_interrupt",
     "confirm.respond",
-    "input.release"
+    "input.release",
+    "voice.status",
+    "voice.poll",
+    "voice.interpret",
+    "voice.speak",
+    "voice.stop_speaking"
   ]);
 
   constructor(opts: EngineClientOptions = {}) {
@@ -880,9 +964,7 @@ export class EngineClient {
       // Compute dynamic timeout INSIDE the `serializingOpIds` + `serializingDepth` guard so any getter
       // calling `cancelOperation(opId)` during timeout recomputation cancels cleanly before `socket.write` (R15 #7)!
       const timeoutMs =
-        explicitTimeoutMs !== undefined
-          ? explicitTimeoutMs
-          : this.computeDynamicTimeoutMs(method, params, undefined);
+        explicitTimeoutMs !== undefined ? explicitTimeoutMs : this.computeDynamicTimeoutMs(method, params, undefined);
       const wireParams = opId && injectOpId ? { ...params, operationId: opId } : params;
 
       if (effectiveSignal?.aborted) {
@@ -909,7 +991,12 @@ export class EngineClient {
       return Promise.reject(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.serializingDepth = Math.max(0, this.serializingDepth - 1);
-      if (registeredLocally && opId !== undefined && provBundle && this.serializingOpIds.get(opId) === provBundle.provisional) {
+      if (
+        registeredLocally &&
+        opId !== undefined &&
+        provBundle &&
+        this.serializingOpIds.get(opId) === provBundle.provisional
+      ) {
         this.serializingOpIds.delete(opId);
       }
       if (this.serializingDepth === 0 && this.sendQueue.length > 0 && !this.clientClosed) {
@@ -993,7 +1080,12 @@ export class EngineClient {
       }
     } finally {
       this.drainingSendQueue = false;
-      if (this.serializingDepth === 0 && this.sendQueue.length > 0 && !this.clientClosed && !this.sendQueue[0].preparing) {
+      if (
+        this.serializingDepth === 0 &&
+        this.sendQueue.length > 0 &&
+        !this.clientClosed &&
+        !this.sendQueue[0].preparing
+      ) {
         void this.drainSendQueue();
       }
     }
@@ -1016,12 +1108,7 @@ export class EngineClient {
       this.serializingDepth === 0;
     const isEmergencyBypass = method === "request.cancel" || method === "safety.interrupt";
     const canEmergencyDirect =
-      !wasIdleWarm &&
-      isEmergencyBypass &&
-      !this.clientClosed &&
-      this.conn !== null &&
-      this.conn.isOpen &&
-      this.serializingDepth === 0;
+      !wasIdleWarm && isEmergencyBypass && !this.clientClosed && this.conn?.isOpen && this.serializingDepth === 0;
 
     this.serializingDepth += 1;
     let directProvOpId: string | undefined;
@@ -1091,8 +1178,7 @@ export class EngineClient {
         };
         this.sendQueue.push(queuedEntry);
 
-        const explicitTimeout =
-          typeof timeoutOrOpts === "number" ? timeoutOrOpts : timeoutOrOpts?.timeoutMs;
+        const explicitTimeout = typeof timeoutOrOpts === "number" ? timeoutOrOpts : timeoutOrOpts?.timeoutMs;
         const signal = typeof timeoutOrOpts === "number" ? undefined : timeoutOrOpts?.signal;
         queuedEntry.signal = signal;
         queuedEntry.hasExplicitTimeout = explicitTimeout !== undefined;
@@ -1111,7 +1197,7 @@ export class EngineClient {
         const ownsOpToken = !EngineClient.nonOwningControlMethods.has(method);
         const rawOpId = ownsOpToken ? params.operationId : undefined;
         const explicitOpId = typeof rawOpId === "string" && rawOpId.length > 0 ? rawOpId : undefined;
-        const opId = ownsOpToken ? explicitOpId ?? `op-${crypto.randomBytes(6).toString("hex")}` : undefined;
+        const opId = ownsOpToken ? (explicitOpId ?? `op-${crypto.randomBytes(6).toString("hex")}`) : undefined;
         const injectOpId = opId !== undefined && explicitOpId === undefined;
 
         if (queuedEntry.cancelled) {
@@ -1173,8 +1259,7 @@ export class EngineClient {
         return this.trackSettingsResult(method, queuedPromise);
       }
 
-      const explicitTimeout =
-        typeof timeoutOrOpts === "number" ? timeoutOrOpts : timeoutOrOpts?.timeoutMs;
+      const explicitTimeout = typeof timeoutOrOpts === "number" ? timeoutOrOpts : timeoutOrOpts?.timeoutMs;
       const signal = typeof timeoutOrOpts === "number" ? undefined : timeoutOrOpts?.signal;
 
       if (signal?.aborted) {
@@ -1186,7 +1271,7 @@ export class EngineClient {
       const ownsOpToken = !EngineClient.nonOwningControlMethods.has(method);
       const rawOpId = ownsOpToken ? params.operationId : undefined;
       const explicitOpId = typeof rawOpId === "string" && rawOpId.length > 0 ? rawOpId : undefined;
-      const opId = ownsOpToken ? explicitOpId ?? `op-${crypto.randomBytes(6).toString("hex")}` : undefined;
+      const opId = ownsOpToken ? (explicitOpId ?? `op-${crypto.randomBytes(6).toString("hex")}`) : undefined;
       const injectOpId = opId !== undefined && explicitOpId === undefined;
 
       if (opId !== undefined) {
@@ -1207,7 +1292,7 @@ export class EngineClient {
         directProvBundle?.cleanupSignalLink();
         return Promise.reject(new Error("Operation was cancelled"));
       }
-      if (!this.conn || !this.conn.isOpen) {
+      if (!this.conn?.isOpen) {
         directProvBundle?.cleanupSignalLink();
         return Promise.reject(new Error("SocketConnection is closed"));
       }
@@ -1216,16 +1301,7 @@ export class EngineClient {
       directProvBundle = undefined; // Cleanup ownership transferred to transmitOnConnection
       return this.trackSettingsResult(
         method,
-        this.transmitOnConnection<T>(
-          this.conn,
-          method,
-          params,
-          timeoutMs,
-          opId,
-          injectOpId,
-          signal,
-          bundleToPass
-        )
+        this.transmitOnConnection<T>(this.conn, method, params, timeoutMs, opId, injectOpId, signal, bundleToPass)
       );
     } catch (err) {
       if (queuedEntry) {
@@ -1235,10 +1311,19 @@ export class EngineClient {
       return Promise.reject(err instanceof Error ? err : new Error(String(err)));
     } finally {
       this.serializingDepth = Math.max(0, this.serializingDepth - 1);
-      if (directProvOpId !== undefined && directProvRef && this.serializingOpIds.get(directProvOpId) === directProvRef) {
+      if (
+        directProvOpId !== undefined &&
+        directProvRef &&
+        this.serializingOpIds.get(directProvOpId) === directProvRef
+      ) {
         this.serializingOpIds.delete(directProvOpId);
       }
-      if (this.serializingDepth === 0 && this.sendQueue.length > 0 && !this.clientClosed && !this.sendQueue[0].preparing) {
+      if (
+        this.serializingDepth === 0 &&
+        this.sendQueue.length > 0 &&
+        !this.clientClosed &&
+        !this.sendQueue[0].preparing
+      ) {
         void this.drainSendQueue();
       }
     }
@@ -1271,7 +1356,7 @@ export class EngineClient {
       queued.reject(new Error("Operation was cancelled"));
       return true;
     }
-    if (!this.conn || !this.conn.isOpen) return false;
+    if (!this.conn?.isOpen) return false;
     const res = await this.call<{ ok?: boolean }>("request.cancel", { operationId }, 1500);
     return res.ok === true;
   }
@@ -1349,7 +1434,7 @@ export class EngineClient {
 
   private async ensureConnected(): Promise<SocketConnection> {
     if (this.clientClosed) throw new Error("EngineClient has been closed");
-    if (this.conn && this.conn.isOpen) return this.conn;
+    if (this.conn?.isOpen) return this.conn;
     if (this.connectPromise) return this.connectPromise;
 
     let p: Promise<SocketConnection> | null = null;
@@ -1372,10 +1457,20 @@ export class EngineClient {
             const probeId = this.nextId++;
             const settings = await conn.send<Record<string, unknown>>(probeId, "input.settings", {}, 500);
             if (settings && typeof settings === "object") {
-              if (typeof settings.textEventMilliseconds === "number" && Number.isFinite(settings.textEventMilliseconds) && settings.textEventMilliseconds >= 1 && settings.textEventMilliseconds <= 1000) {
+              if (
+                typeof settings.textEventMilliseconds === "number" &&
+                Number.isFinite(settings.textEventMilliseconds) &&
+                settings.textEventMilliseconds >= 1 &&
+                settings.textEventMilliseconds <= 1000
+              ) {
                 this.lastKnownTextEventMs = settings.textEventMilliseconds;
               }
-              if (typeof settings.pressMilliseconds === "number" && Number.isFinite(settings.pressMilliseconds) && settings.pressMilliseconds >= 5 && settings.pressMilliseconds <= 5000) {
+              if (
+                typeof settings.pressMilliseconds === "number" &&
+                Number.isFinite(settings.pressMilliseconds) &&
+                settings.pressMilliseconds >= 5 &&
+                settings.pressMilliseconds <= 5000
+              ) {
                 this.lastKnownPressMs = settings.pressMilliseconds;
               }
               if (typeof settings.cursorSpeed === "string") {
@@ -1453,9 +1548,7 @@ export class EngineClient {
     if (!fs.existsSync(this.socketPath)) return;
     const st = fs.lstatSync(this.socketPath);
     if (!st.isSocket()) {
-      throw new Error(
-        `Refusing to start daemon: '${this.socketPath}' already exists and is not a Unix socket.`
-      );
+      throw new Error(`Refusing to start daemon: '${this.socketPath}' already exists and is not a Unix socket.`);
     }
   }
 

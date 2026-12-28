@@ -1,7 +1,7 @@
-import Foundation
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Foundation
 import FreefallCore
 
 struct AXSnapshotResponse: Codable {
@@ -46,7 +46,7 @@ final class AccessibilityEngine {
     static let connectionScopePrefix = "conn:"
     static let explicitScopePrefix = "custom:"
     private static let maxExplicitScopes = 32
-    private static let explicitScopeTTLNs: UInt64 = 900_000_000_000 // 15 minutes (monotonic uptime ns)
+    private static let explicitScopeTTLNs: UInt64 = 900_000_000_000  // 15 minutes (monotonic uptime ns)
 
     private let snapshotQueue = DispatchQueue(label: "freefall.ax.serial", qos: .userInteractive)
     private var revisionCounter = 0
@@ -62,7 +62,9 @@ final class AccessibilityEngine {
     }
 
     private func pruneExplicitScopesLocked(nowNs: UInt64) {
-        let expired = explicitScopeLastAccessNs.filter { nowNs >= $0.value && (nowNs - $0.value) > Self.explicitScopeTTLNs }.map(\.key)
+        let expired = explicitScopeLastAccessNs.filter {
+            nowNs >= $0.value && (nowNs - $0.value) > Self.explicitScopeTTLNs
+        }.map(\.key)
         for key in expired {
             explicitScopeLastAccessNs.removeValue(forKey: key)
             sessionsByID.removeValue(forKey: key)
@@ -91,9 +93,12 @@ final class AccessibilityEngine {
     private static let axActionMessagingTimeoutSeconds: Float = 2.0
 
     private static func makeAXUnresponsiveError(_ context: String) -> NSError {
-        NSError(domain: "FreefallAX", code: 504, userInfo: [
-            NSLocalizedDescriptionKey: "Accessibility IPC timed out or target application became unresponsive (\(context), AXError.cannotComplete)."
-        ])
+        NSError(
+            domain: "FreefallAX", code: 504,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Accessibility IPC timed out or target application became unresponsive (\(context), AXError.cannotComplete)."
+            ])
     }
 
     func enableAccessibilityForApp(pid: Int32, preMutationAuthorize: (() throws -> Void)? = nil) throws {
@@ -111,48 +116,243 @@ final class AccessibilityEngine {
         }
     }
 
+    private static let terminalAppNames: Set<String> = [
+        "terminal", "iterm2", "iterm", "warp", "ghostty", "alacritty", "kitty", "wezterm", "hyper", "rio"
+    ]
+
+    private static let terminalBundleIDs: Set<String> = [
+        "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable",
+        "com.mitchellh.ghostty", "org.alacritty", "net.kovidgoyal.kitty", "com.github.wez.wezterm"
+    ]
+
+    private static let editableRoles: Set<String> = [
+        "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"
+    ]
+
+    private static let editableSubroles: Set<String> = [
+        "AXSearchField", "AXSecureTextField"
+    ]
+
+    /// Verifies that the currently focused macOS UI element accepts text input (preventing accidental
+    /// single-key app shortcuts like muting a Gmail thread when an address bar/input didn't take focus).
+    func assertFocusedElementEditable() throws {
+        guard let front = NSWorkspace.shared.frontmostApplication else {
+            return
+        }
+        let appName = front.localizedName ?? "Unknown App"
+        let lowerName = appName.lowercased()
+        let lowerBundle = front.bundleIdentifier?.lowercased() ?? ""
+        if Self.terminalAppNames.contains(lowerName) || Self.terminalBundleIDs.contains(lowerBundle) {
+            return
+        }
+
+        let sysWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sysWide, 0.35)
+        var focusedRef: CFTypeRef?
+        var err = AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+        if err != .success || focusedRef == nil {
+            let axApp = AXUIElementCreateApplication(front.processIdentifier)
+            AXUIElementSetMessagingTimeout(axApp, 0.35)
+            err = AXUIElementCopyAttributeValue(axApp, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+        }
+        guard err == .success, let rawEl = focusedRef, CFGetTypeID(rawEl) == AXUIElementGetTypeID() else {
+            throw NSError(
+                domain: "FreefallFocusGuard", code: 409,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Typing blocked: no editable text element is focused in '\(appName)'. Click/focus the target input field first, use open_url to navigate to web URLs, or pass allowUnfocused: true if intentionally typing into a canvas/custom control."
+                ])
+        }
+        let focusedEl = unsafeBitCast(rawEl, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(focusedEl, 0.35)
+
+        let role = (try? copyStringAttr(focusedEl, kAXRoleAttribute)) ?? "AXUnknown"
+        let subrole = (try? copyStringAttr(focusedEl, kAXSubroleAttribute)) ?? ""
+        if Self.editableRoles.contains(role) || Self.editableSubroles.contains(subrole) {
+            return
+        }
+        if (try? copyBoolAttr(focusedEl, "AXEditable")) == true {
+            return
+        }
+        var valueSettable = DarwinBoolean(false)
+        if AXUIElementIsAttributeSettable(focusedEl, kAXValueAttribute as CFString, &valueSettable) == .success,
+            valueSettable.boolValue,
+            role != "AXWebArea" && role != "AXWindow" && role != "AXScrollArea" && role != "AXGroup"
+        {
+            return
+        }
+
+        throw NSError(
+            domain: "FreefallFocusGuard", code: 409,
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "Typing blocked: focused element in '\(appName)' is [\(role)] (not an editable text field). Click/focus the input field first, use open_url to open URLs directly, or pass allowUnfocused: true for terminals/canvas apps."
+            ])
+    }
+
     func resolveApp(nameOrBundleId: String) throws -> NSRunningApplication {
         let query = nameOrBundleId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else {
-            throw NSError(domain: "FreefallAX", code: 400, userInfo: [NSLocalizedDescriptionKey: "Application name or bundle identifier cannot be empty."])
+            throw NSError(
+                domain: "FreefallAX", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "Application name or bundle identifier cannot be empty."])
         }
         let apps = NSWorkspace.shared.runningApplications
-        if let exactBundle = apps.first(where: { $0.bundleIdentifier?.lowercased() == query }) {
-            return exactBundle
+        // Prefer regular foreground GUI apps over background helpers/agents when multiple processes match
+        let preferRegular: ([NSRunningApplication]) -> [NSRunningApplication] = { candidates in
+            let regular = candidates.filter { $0.activationPolicy == .regular }
+            return regular.isEmpty ? candidates : regular
         }
-        if let exactName = apps.first(where: { $0.localizedName?.lowercased() == query }) {
-            return exactName
+        let exactBundles = preferRegular(apps.filter { $0.bundleIdentifier?.lowercased() == query })
+        if let first = exactBundles.first {
+            return first
         }
-        let partials = apps.filter { $0.localizedName?.lowercased().contains(query) == true }
+        let exactNames = preferRegular(apps.filter { $0.localizedName?.lowercased() == query })
+        if let first = exactNames.first {
+            return first
+        }
+        let partials = preferRegular(apps.filter { $0.localizedName?.lowercased().contains(query) == true })
         if partials.count == 1 {
             return partials[0]
         }
         if partials.count > 1 {
             let names = partials.compactMap(\.localizedName).joined(separator: ", ")
-            throw NSError(domain: "FreefallAX", code: 409, userInfo: [
-                NSLocalizedDescriptionKey: "Ambiguous application query '\(nameOrBundleId)' matched multiple apps: [\(names)]. Specify exact name or bundle ID."
-            ])
+            throw NSError(
+                domain: "FreefallAX", code: 409,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Ambiguous application query '\(nameOrBundleId)' matched multiple apps: [\(names)]. Specify exact name or bundle ID."
+                ])
         }
-        throw NSError(domain: "FreefallAX", code: 404, userInfo: [
-            NSLocalizedDescriptionKey: "No running application matches '\(nameOrBundleId)'."
-        ])
+        throw NSError(
+            domain: "FreefallAX", code: 404,
+            userInfo: [
+                NSLocalizedDescriptionKey: "No running application matches '\(nameOrBundleId)'."
+            ])
     }
 
-    func activateApp(nameOrBundleId: String, preMutationAuthorize: (() throws -> Void)? = nil) throws -> (ok: Bool, appName: String, pid: Int32) {
+    func activateApp(nameOrBundleId: String, preMutationAuthorize: (() throws -> Void)? = nil) throws -> (
+        ok: Bool, appName: String, pid: Int32
+    ) {
         let match = try resolveApp(nameOrBundleId: nameOrBundleId)
+        let targetPID = match.processIdentifier
         try preMutationAuthorize?()
-        let ok = match.activate(options: [.activateAllWindows])
+
+        // 1. Cooperative activation (macOS 14+ yields activation if Freefall itself is active; async avoids main-queue deadlock in headless engine!)
+        if #available(macOS 14.0, *) {
+            if Thread.isMainThread {
+                NSApp?.yieldActivation(to: match)
+            } else {
+                DispatchQueue.main.async {
+                    NSApp?.yieldActivation(to: match)
+                }
+            }
+        }
+        _ = match.activate(options: [.activateAllWindows])
+
+        let isFrontmost: () -> Bool = {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+        }
+
+        // 2. Fallback if macOS 14+ cooperative activation refused a background process:
+        //    set AXFrontmost=true and launch/activate via NSWorkspace.openApplication(activates: true).
+        if !isFrontmost() {
+            let axApp = AXUIElementCreateApplication(targetPID)
+            AXUIElementSetMessagingTimeout(axApp, 0.35)
+            _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+
+            if !isFrontmost(), let bundleURL = match.bundleURL {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = true
+                let sem = DispatchSemaphore(value: 0)
+                NSWorkspace.shared.openApplication(at: bundleURL, configuration: cfg) { _, _ in
+                    sem.signal()
+                }
+                _ = sem.wait(timeout: .now() + 0.35)
+            }
+        }
+
+        // 3. Poll actual frontmost PID up to 400 ms so `ok` reflects ground truth
+        let deadline = DispatchTime.now().uptimeNanoseconds + 400_000_000
+        while !isFrontmost() && DispatchTime.now().uptimeNanoseconds < deadline {
+            try preMutationAuthorize?()
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        let ok = isFrontmost()
         try preMutationAuthorize?()
         // Treat post-activation AX enablement timeouts as non-fatal so an already-activated app
         // does not fail the RPC or release the session's held keys (P3-4); still propagate cancellations!
         do {
-            try enableAccessibilityForApp(pid: match.processIdentifier, preMutationAuthorize: preMutationAuthorize)
+            try enableAccessibilityForApp(pid: targetPID, preMutationAuthorize: preMutationAuthorize)
         } catch let cancelErr as InputEngineError {
             throw cancelErr
         } catch {
             // Best-effort post-activation enablement failed/timed out; activation itself succeeded.
         }
-        return (ok, match.localizedName ?? nameOrBundleId, match.processIdentifier)
+        return (ok, match.localizedName ?? nameOrBundleId, targetPID)
+    }
+
+    func openURL(
+        urlString: String,
+        appName: String? = nil,
+        preMutationAuthorize: (() throws -> Void)? = nil
+    ) throws -> (ok: Bool, url: String, appName: String?) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+            let scheme = comps.scheme?.lowercased(),
+            scheme == "http" || scheme == "https",
+            let host = comps.host, !host.isEmpty,
+            let url = comps.url
+        else {
+            throw NSError(
+                domain: "FreefallURL", code: 400,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "open_url only allows valid http:// or https:// URLs with a non-empty host."
+                ])
+        }
+        try preMutationAuthorize?()
+
+        var targetAppURL: URL? = nil
+        var resolvedAppName: String? = nil
+        if let app = appName?.trimmingCharacters(in: .whitespacesAndNewlines), !app.isEmpty {
+            if let running = try? resolveApp(nameOrBundleId: app), let bURL = running.bundleURL {
+                targetAppURL = bURL
+                resolvedAppName = running.localizedName ?? app
+            } else if let byBundle = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
+                targetAppURL = byBundle
+                resolvedAppName = app
+            } else {
+                let candidate = URL(fileURLWithPath: "/Applications/\(app).app")
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    targetAppURL = candidate
+                    resolvedAppName = app
+                } else {
+                    throw NSError(
+                        domain: "FreefallURL", code: 404,
+                        userInfo: [NSLocalizedDescriptionKey: "Could not locate application '\(app)' to open URL."])
+                }
+            }
+        }
+
+        if let appURL = targetAppURL {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.activates = true
+            let sem = DispatchSemaphore(value: 0)
+            var openErr: Error?
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: cfg) { _, err in
+                openErr = err
+                sem.signal()
+            }
+            let waitRes = sem.wait(timeout: .now() + 3.0)
+            if let err = openErr {
+                throw err
+            }
+            return (waitRes == .success, url.absoluteString, resolvedAppName)
+        }
+
+        let ok = NSWorkspace.shared.open(url)
+        return (ok, url.absoluteString, resolvedAppName)
     }
 
     func snapshot(
@@ -169,16 +369,22 @@ final class AccessibilityEngine {
         isSessionRevoked: (() -> Bool)? = nil
     ) throws -> AXSnapshotResponse {
         guard maxDepth >= 1 && maxDepth <= 32 else {
-            throw NSError(domain: "FreefallAX", code: 400, userInfo: [NSLocalizedDescriptionKey: "maxDepth must be between 1 and 32."])
+            throw NSError(
+                domain: "FreefallAX", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "maxDepth must be between 1 and 32."])
         }
         guard maxElements >= 1 && maxElements <= 2000 else {
-            throw NSError(domain: "FreefallAX", code: 400, userInfo: [NSLocalizedDescriptionKey: "maxElements must be between 1 and 2000."])
+            throw NSError(
+                domain: "FreefallAX", code: 400,
+                userInfo: [NSLocalizedDescriptionKey: "maxElements must be between 1 and 2000."])
         }
 
         let targetApp: NSRunningApplication
         if let pid = explicitPID {
             guard let found = NSRunningApplication(processIdentifier: pid) else {
-                throw NSError(domain: "FreefallAX", code: 404, userInfo: [NSLocalizedDescriptionKey: "No running application found with PID \(pid)."])
+                throw NSError(
+                    domain: "FreefallAX", code: 404,
+                    userInfo: [NSLocalizedDescriptionKey: "No running application found with PID \(pid)."])
             }
             targetApp = found
         } else if let name = appName, !name.isEmpty {
@@ -186,7 +392,9 @@ final class AccessibilityEngine {
         } else if let front = NSWorkspace.shared.frontmostApplication {
             targetApp = front
         } else {
-            throw NSError(domain: "FreefallAX", code: 404, userInfo: [NSLocalizedDescriptionKey: "No frontmost application found."])
+            throw NSError(
+                domain: "FreefallAX", code: 404,
+                userInfo: [NSLocalizedDescriptionKey: "No frontmost application found."])
         }
 
         let pid = targetApp.processIdentifier
@@ -246,8 +454,9 @@ final class AccessibilityEngine {
 
             let prevStored: StoredAXSnapshot?
             if let lastRev = latestRevBySession[scopeKey],
-               let candidate = sessionsByID[scopeKey]?[lastRev],
-               candidate.pid == pid {
+                let candidate = sessionsByID[scopeKey]?[lastRev],
+                candidate.pid == pid
+            {
                 prevStored = candidate
             } else {
                 prevStored = nil
@@ -305,7 +514,8 @@ final class AccessibilityEngine {
             let rev = provisionalRev
 
             if shouldPublish {
-                let stored = StoredAXSnapshot(revision: rev, pid: pid, tree: rendered, liveElements: newLiveMap, elementPairs: newPairs)
+                let stored = StoredAXSnapshot(
+                    revision: rev, pid: pid, tree: rendered, liveElements: newLiveMap, elementPairs: newPairs)
                 if isExplicitScope {
                     explicitScopeLastAccessNs[scopeKey] = nowNs
                 }
@@ -344,7 +554,8 @@ final class AccessibilityEngine {
                     presentation = diffs.map { d in
                         let f = d.frame.map { " @(\(safeAXInt($0.midX)),\(safeAXInt($0.midY)))" } ?? ""
                         let v = d.value.map { " val=\"\(sanitizeDiffLine(String($0.prefix(60))))\"" } ?? ""
-                        return "[\(d.kind.rawValue.uppercased())] #\(d.elementID) [\(d.role)] \"\(sanitizeDiffLine(d.text))\"\(v)\(f)"
+                        return
+                            "[\(d.kind.rawValue.uppercased())] #\(d.elementID) [\(d.role)] \"\(sanitizeDiffLine(d.text))\"\(v)\(f)"
                     }.joined(separator: "\n")
                 }
             } else {
@@ -384,25 +595,35 @@ final class AccessibilityEngine {
                 explicitScopeLastAccessNs[scopeKey] = nowNs
             }
             guard let hist = sessionsByID[scopeKey], let latestRev = latestRevBySession[scopeKey] else {
-                throw NSError(domain: "FreefallAX", code: 404, userInfo: [
-                    NSLocalizedDescriptionKey: "No AX snapshot exists for this session. Call ax_snapshot first."
-                ])
+                throw NSError(
+                    domain: "FreefallAX", code: 404,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "No AX snapshot exists for this session. Call ax_snapshot first."
+                    ])
             }
             let targetRev = expectedRevision ?? latestRev
             guard let snap = hist[targetRev] else {
-                throw NSError(domain: "FreefallAX", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "Requested AX revision \(targetRev) is stale or unknown (latest is \(latestRev)). Run ax_snapshot again."
-                ])
+                throw NSError(
+                    domain: "FreefallAX", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Requested AX revision \(targetRev) is stale or unknown (latest is \(latestRev)). Run ax_snapshot again."
+                    ])
             }
             if let pid = expectedPID, snap.pid != pid {
-                throw NSError(domain: "FreefallAX", code: 409, userInfo: [
-                    NSLocalizedDescriptionKey: "AX revision \(targetRev) belongs to PID \(snap.pid), not requested PID \(pid)."
-                ])
+                throw NSError(
+                    domain: "FreefallAX", code: 409,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "AX revision \(targetRev) belongs to PID \(snap.pid), not requested PID \(pid)."
+                    ])
             }
             guard let el = snap.liveElements[elementID] else {
-                throw NSError(domain: "FreefallAX", code: 404, userInfo: [
-                    NSLocalizedDescriptionKey: "Element #\(elementID) not found in AX revision \(targetRev)."
-                ])
+                throw NSError(
+                    domain: "FreefallAX", code: 404,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Element #\(elementID) not found in AX revision \(targetRev)."
+                    ])
             }
             return (el, snap.revision, snap.pid)
         }
@@ -414,7 +635,8 @@ final class AccessibilityEngine {
         AXUIElementSetMessagingTimeout(ax, Self.axActionMessagingTimeoutSeconds)
         func makeActionResult(err: AXError, actionName: String) -> AXActionResult {
             let unknown = (err == .cannotComplete)
-            let detail = unknown
+            let detail =
+                unknown
                 ? "AXError=\(err.rawValue) (outcome unknown: action may have completed while target app was busy or opened modal UI; re-observe before retrying)"
                 : "AXError=\(err.rawValue)"
             return AXActionResult(
@@ -435,7 +657,9 @@ final class AccessibilityEngine {
             return makeActionResult(err: err, actionName: "focus")
         case "setvalue", "set_value":
             guard let v = value else {
-                throw NSError(domain: "FreefallAX", code: 400, userInfo: [NSLocalizedDescriptionKey: "setValue requires a 'value' parameter."])
+                throw NSError(
+                    domain: "FreefallAX", code: 400,
+                    userInfo: [NSLocalizedDescriptionKey: "setValue requires a 'value' parameter."])
             }
             try preMutationAuthorize?()
             let err = AXUIElementSetAttributeValue(ax, kAXValueAttribute as CFString, v as CFTypeRef)
@@ -633,9 +857,10 @@ final class AccessibilityEngine {
             throw Self.makeAXUnresponsiveError(kAXSizeAttribute)
         }
         guard sizeErr == .success,
-              let posVal = posRef, let sizeVal = sizeRef,
-              CFGetTypeID(posVal) == AXValueGetTypeID(),
-              CFGetTypeID(sizeVal) == AXValueGetTypeID() else {
+            let posVal = posRef, let sizeVal = sizeRef,
+            CFGetTypeID(posVal) == AXValueGetTypeID(),
+            CFGetTypeID(sizeVal) == AXValueGetTypeID()
+        else {
             return nil
         }
         let posAX = unsafeBitCast(posVal, to: AXValue.self)
@@ -646,10 +871,11 @@ final class AccessibilityEngine {
         var pt = CGPoint.zero
         var sz = CGSize.zero
         guard AXValueGetValue(posAX, .cgPoint, &pt),
-              AXValueGetValue(sizeAX, .cgSize, &sz),
-              pt.x.isFinite, pt.y.isFinite, sz.width.isFinite, sz.height.isFinite,
-              sz.width > 0, sz.height > 0,
-              (pt.x + sz.width / 2.0).isFinite, (pt.y + sz.height / 2.0).isFinite else {
+            AXValueGetValue(sizeAX, .cgSize, &sz),
+            pt.x.isFinite, pt.y.isFinite, sz.width.isFinite, sz.height.isFinite,
+            sz.width > 0, sz.height > 0,
+            (pt.x + sz.width / 2.0).isFinite, (pt.y + sz.height / 2.0).isFinite
+        else {
             return nil
         }
         return FFRect(x: pt.x, y: pt.y, width: sz.width, height: sz.height)

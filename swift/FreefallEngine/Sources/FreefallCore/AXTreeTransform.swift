@@ -90,7 +90,8 @@ public struct RawAXNode: Codable, Equatable, Sendable {
     }
 
     public var hasSemanticInfo: Bool {
-        !displayText.isEmpty || isInteractive || focused || selected || role == "AXWindow" || role == "AXApplication" || role == "AXWebArea"
+        !displayText.isEmpty || isInteractive || focused || selected || role == "AXWindow" || role == "AXApplication"
+            || role == "AXWebArea"
     }
 }
 
@@ -119,20 +120,13 @@ public struct RenderedAXElement: Codable, Equatable, Sendable {
     public var sourcePath: [Int]
 
     public func hasSameRenderedState(as other: RenderedAXElement) -> Bool {
-        elementID == other.elementID &&
-        role.utf8.elementsEqual(other.role.utf8) &&
-        text.utf8.elementsEqual(other.text.utf8) &&
-        Self.exactOptionalUTF8Equal(value, other.value) &&
-        Self.exactOptionalUTF8Equal(identifier, other.identifier) &&
-        focused == other.focused &&
-        selected == other.selected &&
-        enabled == other.enabled &&
-        Self.exactStringArrayUTF8Equal(actions, other.actions) &&
-        frame == other.frame &&
-        depth == other.depth &&
-        parentElementID == other.parentElementID &&
-        orderIndex == other.orderIndex &&
-        sourcePath == other.sourcePath
+        elementID == other.elementID && role.utf8.elementsEqual(other.role.utf8)
+            && text.utf8.elementsEqual(other.text.utf8) && Self.exactOptionalUTF8Equal(value, other.value)
+            && Self.exactOptionalUTF8Equal(identifier, other.identifier) && focused == other.focused
+            && selected == other.selected && enabled == other.enabled
+            && Self.exactStringArrayUTF8Equal(actions, other.actions) && frame == other.frame && depth == other.depth
+            && parentElementID == other.parentElementID && orderIndex == other.orderIndex
+            && sourcePath == other.sourcePath
     }
 
     private static func exactOptionalUTF8Equal(_ lhs: String?, _ rhs: String?) -> Bool {
@@ -264,8 +258,9 @@ public enum AXTreeTransform {
         var merged: [RawAXNode] = []
         for child in processed {
             if child.role == "AXStaticText" && child.children.isEmpty && !child.isInteractive,
-               var last = merged.last,
-               last.role == "AXStaticText" && last.children.isEmpty && !last.isInteractive {
+                var last = merged.last,
+                last.role == "AXStaticText" && last.children.isEmpty && !last.isInteractive
+            {
                 let prevText = last.displayText
                 let nextText = child.displayText
                 if !nextText.isEmpty && nextText != prevText {
@@ -391,7 +386,8 @@ public enum AXTreeTransform {
                 if let ident = collected[idx].node.identifier, !ident.isEmpty {
                     let key = Array(ident.utf8)
                     if prevIdentCount[key] == 1, currIdentCount[key] == 1,
-                       let matched = prevIdentID[key], !usedPrevIDs.contains(matched) {
+                        let matched = prevIdentID[key], !usedPrevIDs.contains(matched)
+                    {
                         assignedIDs[idx] = matched
                         usedPrevIDs.insert(matched)
                     }
@@ -418,16 +414,19 @@ public enum AXTreeTransform {
                 for idx in 0..<collected.count where assignedIDs[idx] == nil {
                     let text = collected[idx].node.displayText
                     if !text.isEmpty {
-                        let key = RoleTextKey(roleUTF8: Array(collected[idx].shortRole.utf8), textUTF8: Array(text.utf8))
+                        let key = RoleTextKey(
+                            roleUTF8: Array(collected[idx].shortRole.utf8), textUTF8: Array(text.utf8))
                         currRTCount[key, default: 0] += 1
                     }
                 }
                 for idx in 0..<collected.count where assignedIDs[idx] == nil {
                     let text = collected[idx].node.displayText
                     if !text.isEmpty {
-                        let key = RoleTextKey(roleUTF8: Array(collected[idx].shortRole.utf8), textUTF8: Array(text.utf8))
+                        let key = RoleTextKey(
+                            roleUTF8: Array(collected[idx].shortRole.utf8), textUTF8: Array(text.utf8))
                         if prevRTCount[key] == 1, currRTCount[key] == 1,
-                           let matched = prevRTID[key], !usedPrevIDs.contains(matched) {
+                            let matched = prevRTID[key], !usedPrevIDs.contains(matched)
+                        {
                             assignedIDs[idx] = matched
                             usedPrevIDs.insert(matched)
                         }
@@ -471,22 +470,23 @@ public enum AXTreeTransform {
             } else {
                 validFrame = nil
             }
-            elements.append(RenderedAXElement(
-                elementID: id,
-                role: item.shortRole,
-                text: item.node.displayText,
-                value: item.node.value,
-                identifier: item.node.identifier,
-                focused: item.node.focused,
-                selected: item.node.selected,
-                enabled: item.node.enabled,
-                actions: item.node.actions.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 },
-                frame: validFrame,
-                depth: item.depth,
-                parentElementID: parentID,
-                orderIndex: idx,
-                sourcePath: item.node.sourcePath
-            ))
+            elements.append(
+                RenderedAXElement(
+                    elementID: id,
+                    role: item.shortRole,
+                    text: item.node.displayText,
+                    value: item.node.value,
+                    identifier: item.node.identifier,
+                    focused: item.node.focused,
+                    selected: item.node.selected,
+                    enabled: item.node.enabled,
+                    actions: item.node.actions.map { $0.hasPrefix("AX") ? String($0.dropFirst(2)) : $0 },
+                    frame: validFrame,
+                    depth: item.depth,
+                    parentElementID: parentID,
+                    orderIndex: idx,
+                    sourcePath: item.node.sourcePath
+                ))
         }
 
         let sanitizeLineText: (String) -> String = { raw in
@@ -520,7 +520,8 @@ public enum AXTreeTransform {
             if el.selected { parts.append("*SELECTED*") }
             if !el.enabled { parts.append("(disabled)") }
             if let f = el.frame {
-                parts.append("@(\(safeAXInt(f.midX)),\(safeAXInt(f.midY)) \(safeAXInt(f.width))x\(safeAXInt(f.height)))")
+                parts.append(
+                    "@(\(safeAXInt(f.midX)),\(safeAXInt(f.midY)) \(safeAXInt(f.width))x\(safeAXInt(f.height)))")
             }
             if !el.actions.isEmpty {
                 parts.append("{\(el.actions.joined(separator: ","))}")

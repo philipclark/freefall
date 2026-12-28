@@ -1,9 +1,9 @@
-import Foundation
 import CoreGraphics
+import Foundation
 
 /// Magic eventSourceUserData value tagged onto every CGEvent posted by Freefall so the
 /// human-in-the-loop EventTap cleanly distinguishes synthetic agent input from real user input.
-let kFreefallSyntheticEventTag: Int64 = 0x4652454546414C4C // "FREEFALL"
+let kFreefallSyntheticEventTag: Int64 = 0x4652_4545_4641_4C4C  // "FREEFALL"
 
 /// Byte-exact UTF-8 key so opaque wire identifiers (`operationId`, JSON-RPC `id`, confirmation `id`)
 /// NEVER collapse distinct Unicode representations (e.g. `"\u{00e9}"` vs `"e\u{0301}"`).
@@ -36,6 +36,7 @@ struct SafetyStatus: Codable {
     let heldModifiers: [String]
     let heldButtons: [String]
     let pendingConfirmationId: String?
+    let pendingConfirmationMessage: String?
 }
 
 enum ConfirmationOutcome: Equatable {
@@ -62,6 +63,7 @@ private struct PendingConfirmation {
     let displayId: UInt32
     let deadlineUptimeNs: UInt64
     let sem: DispatchSemaphore
+    let message: String?
     let verifyPresentation: (() -> Bool)?
     var outcome: ConfirmationOutcome?
 }
@@ -141,8 +143,14 @@ final class InputGuard {
     }
 
     /// Reads guard fields assuming `controlLock` is ALREADY HELD by caller.
-    func readLockedFields() -> (active: Bool, interrupted: Bool, reason: String?, generation: UInt64, shuttingDown: Bool, pendingConfirmId: String?) {
-        return (eventTap != nil, _interrupted, _reason, _generation, _shuttingDown, _pendingConfirm?.id)
+    func readLockedFields() -> (
+        active: Bool, interrupted: Bool, reason: String?, generation: UInt64, shuttingDown: Bool,
+        pendingConfirmId: String?, pendingConfirmMessage: String?
+    ) {
+        return (
+            eventTap != nil, _interrupted, _reason, _generation, _shuttingDown,
+            _pendingConfirm?.id, _pendingConfirm?.message
+        )
     }
 
     /// Must be called WHILE `controlLock` is ALREADY HELD.
@@ -168,31 +176,28 @@ final class InputGuard {
         guard shouldStart else { return }
 
         let mask: CGEventMask =
-            (1 << CGEventType.keyDown.rawValue) |
-            (1 << CGEventType.flagsChanged.rawValue) |
-            (1 << CGEventType.leftMouseDown.rawValue) |
-            (1 << CGEventType.rightMouseDown.rawValue) |
-            (1 << CGEventType.otherMouseDown.rawValue) |
-            (1 << CGEventType.leftMouseDragged.rawValue) |
-            (1 << CGEventType.rightMouseDragged.rawValue) |
-            (1 << CGEventType.otherMouseDragged.rawValue) |
-            (1 << CGEventType.mouseMoved.rawValue) |
-            (1 << CGEventType.scrollWheel.rawValue)
+            (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseDown.rawValue) | (1 << CGEventType.leftMouseDragged.rawValue)
+            | (1 << CGEventType.rightMouseDragged.rawValue) | (1 << CGEventType.otherMouseDragged.rawValue)
+            | (1 << CGEventType.mouseMoved.rawValue) | (1 << CGEventType.scrollWheel.rawValue)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
-                guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
-                let guardObj = Unmanaged<InputGuard>.fromOpaque(refcon).takeUnretainedValue()
-                guardObj.handleEvent(type: type, event: event)
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: selfPtr
-        ) else {
+        guard
+            let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: mask,
+                callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
+                    guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
+                    let guardObj = Unmanaged<InputGuard>.fromOpaque(refcon).takeUnretainedValue()
+                    guardObj.handleEvent(type: type, event: event)
+                    return Unmanaged.passUnretained(event)
+                },
+                userInfo: selfPtr
+            )
+        else {
             return
         }
 
@@ -337,11 +342,8 @@ final class InputGuard {
     /// Returns `true` iff `reg` was cancelled via per-operation cancellation (NOT global interrupt,
     /// shutdown, or client disconnect) so cleanup releases ONLY `reg`'s own holds (#2).
     func isOperationCancelledOnlyLocked(registration reg: OperationRegistration) -> Bool {
-        !_shuttingDown &&
-        !_interrupted &&
-        _generation == reg.admittedGeneration &&
-        !_closedSessions.contains(reg.sessionId) &&
-        _cancelledRegistrationIds.contains(reg.id)
+        !_shuttingDown && !_interrupted && _generation == reg.admittedGeneration
+            && !_closedSessions.contains(reg.sessionId) && _cancelledRegistrationIds.contains(reg.id)
     }
 
     /// Must be called WHILE `controlLock` IS HELD.
@@ -479,7 +481,9 @@ final class InputGuard {
                     _pendingConfirm = confirm
                     confirm.sem.signal()
                 }
-                if let thunk = _onQueuedAbortLocked?(regId, InputEngineError.operationCancelled("Owning client disconnected")) {
+                if let thunk = _onQueuedAbortLocked?(
+                    regId, InputEngineError.operationCancelled("Owning client disconnected"))
+                {
                     thunks.append(thunk)
                 }
             }
@@ -573,6 +577,7 @@ final class InputGuard {
         registration reg: OperationRegistration,
         displayId: UInt32,
         timeoutMs: Int,
+        message: String? = nil,
         verifyPresentation: (() -> Bool)? = nil
     ) -> ConfirmationOutcome {
         let sem = DispatchSemaphore(value: 0)
@@ -593,6 +598,7 @@ final class InputGuard {
                 displayId: displayId,
                 deadlineUptimeNs: deadlineNs,
                 sem: sem,
+                message: message,
                 verifyPresentation: verifyPresentation,
                 outcome: nil
             )
@@ -783,7 +789,9 @@ final class InputGuard {
                 triggerInterruptLocked(reason: "Human key press detected during agent action")
             case .flagsChanged:
                 // Interrupt immediately when a human presses any modifier key (⌘/⌥/⌃/⇧/Fn) during agent work (R18 #2)
-                let modifierPressMask: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn]
+                let modifierPressMask: CGEventFlags = [
+                    .maskCommand, .maskAlternate, .maskControl, .maskShift, .maskSecondaryFn
+                ]
                 if !event.flags.intersection(modifierPressMask).isEmpty {
                     triggerInterruptLocked(reason: "Human modifier key press detected during agent action")
                 }

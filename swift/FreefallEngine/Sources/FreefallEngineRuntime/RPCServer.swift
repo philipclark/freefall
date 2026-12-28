@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 import FreefallCore
 
 private struct RPCError: Error, LocalizedError {
@@ -99,7 +99,9 @@ private final class BoundedAsyncWriter {
             }
             // Coalesce small pipelined replies into <=64KB chunks so bursts (e.g. 300+ pings)
             // never hit an arbitrary message-count cliff while keeping total bytes strictly bounded.
-            if liveCount > 0, let tailCount = pending[pending.count - 1]?.count, tailCount + data.count <= coalesceTargetBytes {
+            if liveCount > 0, let tailCount = pending[pending.count - 1]?.count,
+                tailCount + data.count <= coalesceTargetBytes
+            {
                 pending[pending.count - 1]?.append(data)
             } else {
                 pending.append(data)
@@ -201,8 +203,10 @@ private final class BoundedAsyncWriter {
             }
             guard let chunk = nextData else { return }
             if chunk.isEmpty { continue }
-            let ok = useNonBlockingPoll
-                ? Self.writeAllNonBlocking(fd: fd, data: chunk, timeoutMs: writeTimeoutMs, isClosed: { self.lock.withLock { self.closed } })
+            let ok =
+                useNonBlockingPoll
+                ? Self.writeAllNonBlocking(
+                    fd: fd, data: chunk, timeoutMs: writeTimeoutMs, isClosed: { self.lock.withLock { self.closed } })
                 : Self.writeAll(fd: fd, data: chunk)
             lock.withLock {
                 inFlightBytes = max(0, inFlightBytes - chunk.count)
@@ -296,11 +300,11 @@ private enum JSONNumericLexemeInspector {
         guard !s.isEmpty, s != "-0" else { return false }
         let bytes = Array(s.utf8)
         var i = 0
-        if bytes[i] == 0x2D { // '-'
+        if bytes[i] == 0x2D {  // '-'
             i += 1
             if i >= bytes.count { return false }
         }
-        if bytes[i] == 0x30 { // '0'
+        if bytes[i] == 0x30 {  // '0'
             if i + 1 != bytes.count { return false }
         } else if bytes[i] >= 0x31 && bytes[i] <= 0x39 {
             i += 1
@@ -332,8 +336,7 @@ private enum JSONNumericLexemeInspector {
             func skipWS() {
                 while i < n {
                     let b = base[i]
-                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { i += 1 }
-                    else { break }
+                    if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { i += 1 } else { break }
                 }
             }
 
@@ -348,8 +351,8 @@ private enum JSONNumericLexemeInspector {
                 var hasEscape = false
                 while i < n {
                     let b = base[i]
-                    if b < 0x20 { return nil } // Unescaped control character invalid in RFC-8259
-                    if b == 0x5C { // '\'
+                    if b < 0x20 { return nil }  // Unescaped control character invalid in RFC-8259
+                    if b == 0x5C {  // '\'
                         hasEscape = true
                         i += 1
                         guard i < n else { return nil }
@@ -357,10 +360,11 @@ private enum JSONNumericLexemeInspector {
                         switch esc {
                         case 0x22, 0x5C, 0x2F, 0x62, 0x66, 0x6E, 0x72, 0x74:
                             i += 1
-                        case 0x75: // \uXXXX
+                        case 0x75:  // \uXXXX
                             guard i + 4 < n else { return nil }
                             guard isHexDigit(base[i + 1]), isHexDigit(base[i + 2]),
-                                  isHexDigit(base[i + 3]), isHexDigit(base[i + 4]) else {
+                                isHexDigit(base[i + 3]), isHexDigit(base[i + 4])
+                            else {
                                 return nil
                             }
                             i += 5
@@ -373,7 +377,9 @@ private enum JSONNumericLexemeInspector {
                         let end = i
                         i += 1
                         if !hasEscape {
-                            return String(decoding: UnsafeBufferPointer(start: base.advanced(by: start + 1), count: end - start - 1), as: UTF8.self)
+                            return String(
+                                decoding: UnsafeBufferPointer(
+                                    start: base.advanced(by: start + 1), count: end - start - 1), as: UTF8.self)
                         }
                         let slice = Data(bytes: base.advanced(by: start), count: end - start + 1)
                         return (try? JSONSerialization.jsonObject(with: slice, options: [.fragmentsAllowed])) as? String
@@ -397,20 +403,21 @@ private enum JSONNumericLexemeInspector {
                 } else {
                     return nil
                 }
-                if i < n && base[i] == 0x2E { // '.'
+                if i < n && base[i] == 0x2E {  // '.'
                     i += 1
                     let fracStart = i
                     while i < n && base[i] >= 0x30 && base[i] <= 0x39 { i += 1 }
                     guard i > fracStart else { return nil }
                 }
-                if i < n && (base[i] == 0x65 || base[i] == 0x45) { // 'e' or 'E'
+                if i < n && (base[i] == 0x65 || base[i] == 0x45) {  // 'e' or 'E'
                     i += 1
                     if i < n && (base[i] == 0x2B || base[i] == 0x2D) { i += 1 }
                     let expStart = i
                     while i < n && base[i] >= 0x30 && base[i] <= 0x39 { i += 1 }
                     guard i > expStart else { return nil }
                 }
-                return String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: i - start), as: UTF8.self)
+                return String(
+                    decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: i - start), as: UTF8.self)
             }
 
             func skipLiteral(_ expected: [UInt8]) -> Bool {
@@ -429,7 +436,7 @@ private enum JSONNumericLexemeInspector {
                 let b = base[i]
                 if b == 0x22 {
                     return readString() != nil
-                } else if b == 0x7B { // '{'
+                } else if b == 0x7B {  // '{'
                     i += 1
                     skipWS()
                     if i < n && base[i] == 0x7D { i += 1; return true }
@@ -453,7 +460,7 @@ private enum JSONNumericLexemeInspector {
                         }
                         return false
                     }
-                } else if b == 0x5B { // '['
+                } else if b == 0x5B {  // '['
                     i += 1
                     skipWS()
                     if i < n && base[i] == 0x5D { i += 1; return true }
@@ -472,11 +479,11 @@ private enum JSONNumericLexemeInspector {
                     }
                 } else if b == 0x2D || (b >= 0x30 && b <= 0x39) {
                     return readNumberLexeme() != nil
-                } else if b == 0x74 { // true
+                } else if b == 0x74 {  // true
                     return skipLiteral([0x74, 0x72, 0x75, 0x65])
-                } else if b == 0x66 { // false
+                } else if b == 0x66 {  // false
                     return skipLiteral([0x66, 0x61, 0x6C, 0x73, 0x65])
-                } else if b == 0x6E { // null
+                } else if b == 0x6E {  // null
                     return skipLiteral([0x6E, 0x75, 0x6C, 0x6C])
                 } else {
                     return false
@@ -867,6 +874,7 @@ final class RPCServer {
     private let inputEngine: DesktopInputEngine
     private let overlayManager: DrawingOverlayManager
     private let axEngine: AccessibilityEngine
+    private let voiceEngine: VoiceEngine
     private let encoder: JSONEncoder
 
     private let maxConnections = 32
@@ -903,7 +911,8 @@ final class RPCServer {
         connLock.withLock { listenStopped }
     }
 
-    private let controlQueue = DispatchQueue(label: "freefall.rpc.control", qos: .userInteractive, attributes: .concurrent)
+    private let controlQueue = DispatchQueue(
+        label: "freefall.rpc.control", qos: .userInteractive, attributes: .concurrent)
     private let workQueue = DispatchQueue(label: "freefall.rpc.work", qos: .userInteractive, attributes: .concurrent)
 
     /// Lightweight O(1) controls executed synchronously on the reader thread (strict wire arrival order!).
@@ -914,7 +923,12 @@ final class RPCServer {
         "safety.interrupt",
         "request.cancel",
         "confirm.respond",
-        "input.release"
+        "input.release",
+        "voice.status",
+        "voice.poll",
+        "voice.interpret",
+        "voice.speak",
+        "voice.stop_speaking"
     ]
 
     /// Potentially heavier / OS-calling controls routed onto a bounded async control lane (#14).
@@ -934,7 +948,9 @@ final class RPCServer {
         "input.hotkey",
         "script.run",
         "ax.action",
-        "app.activate"
+        "app.activate",
+        "app.open_url",
+        "confirm.request"
     ]
 
     private static let inputSettingKeys: Set<String> = [
@@ -1003,8 +1019,11 @@ final class RPCServer {
                 }
             }
             if let s = sessSet {
-                if s.isEmpty { sideEffectKeysBySession.removeValue(forKey: sessionId) }
-                else { sideEffectKeysBySession[sessionId] = s }
+                if s.isEmpty {
+                    sideEffectKeysBySession.removeValue(forKey: sessionId)
+                } else {
+                    sideEffectKeysBySession[sessionId] = s
+                }
             }
         }
     }
@@ -1107,8 +1126,11 @@ final class RPCServer {
         connLock.withLock {
             if var set = liveOpTokensBySession[sessionId] {
                 set.remove(key)
-                if set.isEmpty { liveOpTokensBySession.removeValue(forKey: sessionId) }
-                else { liveOpTokensBySession[sessionId] = set }
+                if set.isEmpty {
+                    liveOpTokensBySession.removeValue(forKey: sessionId)
+                } else {
+                    liveOpTokensBySession[sessionId] = set
+                }
             }
         }
     }
@@ -1127,11 +1149,13 @@ final class RPCServer {
     init(
         inputEngine: DesktopInputEngine,
         overlayManager: DrawingOverlayManager,
-        axEngine: AccessibilityEngine
+        axEngine: AccessibilityEngine,
+        voiceEngine: VoiceEngine
     ) {
         self.inputEngine = inputEngine
         self.overlayManager = overlayManager
         self.axEngine = axEngine
+        self.voiceEngine = voiceEngine
         self.encoder = JSONEncoder()
         self.encoder.outputFormatting = [.withoutEscapingSlashes]
     }
@@ -1151,8 +1175,11 @@ final class RPCServer {
     private func releaseWorkSlot(sessionId: String) {
         connLock.withLock {
             if let cur = perConnWorkInFlight[sessionId] {
-                if cur <= 1 { perConnWorkInFlight.removeValue(forKey: sessionId) }
-                else { perConnWorkInFlight[sessionId] = cur - 1 }
+                if cur <= 1 {
+                    perConnWorkInFlight.removeValue(forKey: sessionId)
+                } else {
+                    perConnWorkInFlight[sessionId] = cur - 1
+                }
             }
             globalWorkInFlight = max(0, globalWorkInFlight - 1)
         }
@@ -1173,8 +1200,11 @@ final class RPCServer {
     private func releaseAsyncControlSlot(sessionId: String) {
         connLock.withLock {
             if let cur = perConnAsyncControlInFlight[sessionId] {
-                if cur <= 1 { perConnAsyncControlInFlight.removeValue(forKey: sessionId) }
-                else { perConnAsyncControlInFlight[sessionId] = cur - 1 }
+                if cur <= 1 {
+                    perConnAsyncControlInFlight.removeValue(forKey: sessionId)
+                } else {
+                    perConnAsyncControlInFlight[sessionId] = cur - 1
+                }
             }
             globalAsyncControlInFlight = max(0, globalAsyncControlInFlight - 1)
         }
@@ -1194,8 +1224,11 @@ final class RPCServer {
         connLock.withLock {
             if var set = liveRequestIdsBySession[sessionId] {
                 set.remove(key)
-                if set.isEmpty { liveRequestIdsBySession.removeValue(forKey: sessionId) }
-                else { liveRequestIdsBySession[sessionId] = set }
+                if set.isEmpty {
+                    liveRequestIdsBySession.removeValue(forKey: sessionId)
+                } else {
+                    liveRequestIdsBySession[sessionId] = set
+                }
             }
         }
     }
@@ -1266,17 +1299,23 @@ final class RPCServer {
                     scanOffset = 0
                     autoreleasepool {
                         if frameLen > self.maxLineBytes {
-                            writer.enqueue(self.makeErrorJSON(id: nil, code: -32600, message: "Request frame exceeded \(self.maxLineBytes) byte limit."))
+                            writer.enqueue(
+                                self.makeErrorJSON(
+                                    id: nil, code: -32600,
+                                    message: "Request frame exceeded \(self.maxLineBytes) byte limit."))
                             return
                         }
                         guard let decoded = String(data: lineData, encoding: .utf8) else {
-                            writer.enqueue(self.makeErrorJSON(id: nil, code: -32700, message: "Parse error: invalid UTF-8"))
+                            writer.enqueue(
+                                self.makeErrorJSON(id: nil, code: -32700, message: "Parse error: invalid UTF-8"))
                             return
                         }
                         let line = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !line.isEmpty else { return }
                         group.enter()
-                        self.acceptAndDispatchLine(line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: false) { reply in
+                        self.acceptAndDispatchLine(
+                            line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: false
+                        ) { reply in
                             defer { group.leave() }
                             if let reply = reply {
                                 writer.enqueue(reply)
@@ -1286,7 +1325,9 @@ final class RPCServer {
                 }
                 scanOffset = buffer.count
                 if buffer.count > self.maxLineBytes {
-                    writer.enqueue(self.makeErrorJSON(id: nil, code: -32600, message: "Request frame exceeded \(self.maxLineBytes) byte limit."))
+                    writer.enqueue(
+                        self.makeErrorJSON(
+                            id: nil, code: -32600, message: "Request frame exceeded \(self.maxLineBytes) byte limit."))
                     break
                 }
             }
@@ -1296,7 +1337,9 @@ final class RPCServer {
                     let line = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !line.isEmpty {
                         group.enter()
-                        self.acceptAndDispatchLine(line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: true) { reply in
+                        self.acceptAndDispatchLine(
+                            line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: true
+                        ) { reply in
                             defer { group.leave() }
                             if let reply = reply {
                                 writer.enqueue(reply)
@@ -1366,13 +1409,16 @@ final class RPCServer {
         let lockPath = path + ".lock"
         let lockFD = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard lockFD >= 0 else {
-            throw RPCError(code: -32000, message: "Failed to open daemon lock \(lockPath): \(String(cString: strerror(errno))).")
+            throw RPCError(
+                code: -32000, message: "Failed to open daemon lock \(lockPath): \(String(cString: strerror(errno))).")
         }
         if flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
             let err = errno
             close(lockFD)
             if err == EWOULDBLOCK {
-                throw RPCError(code: -32000, message: "Another freefall-engine instance is already starting or listening at \(path).")
+                throw RPCError(
+                    code: -32000,
+                    message: "Another freefall-engine instance is already starting or listening at \(path).")
             }
             throw RPCError(code: -32000, message: "Failed to lock \(lockPath): \(String(cString: strerror(err))).")
         }
@@ -1386,15 +1432,20 @@ final class RPCServer {
             switch probeSocketState(path: path) {
             case .live:
                 close(lockFD)
-                throw RPCError(code: -32000, message: "Another freefall-engine instance is already listening at \(path).")
+                throw RPCError(
+                    code: -32000, message: "Another freefall-engine instance is already listening at \(path).")
             case .error(let code):
                 close(lockFD)
-                throw RPCError(code: -32000, message: "Cannot verify existing socket at \(path): \(String(cString: strerror(code))).")
+                throw RPCError(
+                    code: -32000,
+                    message: "Cannot verify existing socket at \(path): \(String(cString: strerror(code))).")
             case .stale:
                 guard unlink(path) == 0 else {
                     let err = errno
                     close(lockFD)
-                    throw RPCError(code: -32000, message: "Failed to remove stale socket at \(path): \(String(cString: strerror(err)))")
+                    throw RPCError(
+                        code: -32000,
+                        message: "Failed to remove stale socket at \(path): \(String(cString: strerror(err)))")
                 }
             }
         }
@@ -1420,7 +1471,8 @@ final class RPCServer {
             let err = errno
             close(fd)
             close(lockFD)
-            throw RPCError(code: -32000, message: "Failed to bind Unix socket at \(path): \(String(cString: strerror(err)))")
+            throw RPCError(
+                code: -32000, message: "Failed to bind Unix socket at \(path): \(String(cString: strerror(err)))")
         }
         chmod(path, 0o600)
         guard listen(fd, 32) == 0 else {
@@ -1459,7 +1511,10 @@ final class RPCServer {
                     return "conn-\(self.nextSessionNum)"
                 }
                 guard let sid = sessionId else {
-                    let busy = self.makeErrorJSON(id: nil, code: -32000, message: "Server connection limit (\(self.maxConnections)) reached.") + "\n"
+                    let busy =
+                        self.makeErrorJSON(
+                            id: nil, code: -32000, message: "Server connection limit (\(self.maxConnections)) reached.")
+                        + "\n"
                     if let d = busy.data(using: .utf8) { _ = BoundedAsyncWriter.writeAll(fd: clientFD, data: d) }
                     close(clientFD)
                     continue
@@ -1572,7 +1627,9 @@ final class RPCServer {
                 var hitCap = false
                 autoreleasepool {
                     if frameLen > maxLineBytes {
-                        writer.enqueue(makeErrorJSON(id: nil, code: -32600, message: "Request frame exceeded \(maxLineBytes) byte limit."))
+                        writer.enqueue(
+                            makeErrorJSON(
+                                id: nil, code: -32600, message: "Request frame exceeded \(maxLineBytes) byte limit."))
                         hitCap = true
                         return
                     }
@@ -1583,7 +1640,9 @@ final class RPCServer {
                     let line = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !line.isEmpty else { return }
                     inFlightGroup.enter()
-                    acceptAndDispatchLine(line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: false) { reply in
+                    acceptAndDispatchLine(
+                        line, sessionId: sessionId, sessionLifetime: sessionLifetime, isEOFLine: false
+                    ) { reply in
                         defer { inFlightGroup.leave() }
                         if let reply = reply {
                             writer.enqueue(reply)
@@ -1598,7 +1657,9 @@ final class RPCServer {
             scanOffset = buffer.count
             if exceededCap || buffer.count > maxLineBytes {
                 if !exceededCap {
-                    writer.enqueue(makeErrorJSON(id: nil, code: -32600, message: "Request frame exceeded \(maxLineBytes) byte limit."))
+                    writer.enqueue(
+                        makeErrorJSON(
+                            id: nil, code: -32600, message: "Request frame exceeded \(maxLineBytes) byte limit."))
                 }
                 break
             }
@@ -1706,7 +1767,8 @@ final class RPCServer {
             return
         }
         guard let obj = parsedAny as? [String: Any] else {
-            completion(makeErrorJSON(id: nil, code: -32600, message: "Invalid Request: JSON-RPC payload must be an object."))
+            completion(
+                makeErrorJSON(id: nil, code: -32600, message: "Invalid Request: JSON-RPC payload must be an object."))
             return
         }
         guard let lexemes = JSONNumericLexemeInspector.extract(data: data) else {
@@ -1717,24 +1779,33 @@ final class RPCServer {
         let id = obj["id"]
         if hasId, let rawId = id {
             if !isValidJSONRPCId(rawId) {
-                completion(makeErrorJSON(id: nil, code: -32600, message: "Invalid Request: 'id' must be a string, canonical safe integer, or null."))
+                completion(
+                    makeErrorJSON(
+                        id: nil, code: -32600,
+                        message: "Invalid Request: 'id' must be a string, canonical safe integer, or null."))
                 return
             }
             if let num = rawId as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
                 guard let idLex = lexemes.rootIdNumberLexeme,
-                      JSONNumericLexemeInspector.isCanonicalSafeIntegerLexeme(idLex) else {
-                    completion(makeErrorJSON(id: nil, code: -32600, message: "Invalid Request: numeric 'id' must be an exact canonical safe integer."))
+                    JSONNumericLexemeInspector.isCanonicalSafeIntegerLexeme(idLex)
+                else {
+                    completion(
+                        makeErrorJSON(
+                            id: nil, code: -32600,
+                            message: "Invalid Request: numeric 'id' must be an exact canonical safe integer."))
                     return
                 }
             }
         }
         let paramLexemes = lexemes.paramNumberLexemes
         guard let version = obj["jsonrpc"] as? String, version == "2.0" else {
-            completion(makeErrorJSON(id: hasId ? id : nil, code: -32600, message: "Invalid Request: 'jsonrpc' must be '2.0'."))
+            completion(
+                makeErrorJSON(id: hasId ? id : nil, code: -32600, message: "Invalid Request: 'jsonrpc' must be '2.0'."))
             return
         }
         guard let method = obj["method"] as? String, !method.isEmpty else {
-            completion(makeErrorJSON(id: hasId ? id : nil, code: -32600, message: "Invalid Request: missing string 'method'."))
+            completion(
+                makeErrorJSON(id: hasId ? id : nil, code: -32600, message: "Invalid Request: missing string 'method'."))
             return
         }
 
@@ -1746,7 +1817,8 @@ final class RPCServer {
                 if Self.mutatingMethods.contains(method) {
                     inputEngine.releaseIdleSessionHolds(sessionId: sessionId)
                 }
-                completion(hasId ? makeErrorJSON(id: id, code: -32602, message: "Invalid params: expected JSON object.") : nil)
+                completion(
+                    hasId ? makeErrorJSON(id: id, code: -32602, message: "Invalid params: expected JSON object.") : nil)
                 return
             }
             params = dict
@@ -1776,7 +1848,10 @@ final class RPCServer {
                 if Self.mutatingMethods.contains(method) {
                     inputEngine.releaseIdleSessionHolds(sessionId: sessionId)
                 }
-                finishWithIdRelease(hasId ? makeErrorJSON(id: id, code: -32602, message: "Parameter 'operationId' must be a non-empty string.") : nil)
+                finishWithIdRelease(
+                    hasId
+                        ? makeErrorJSON(
+                            id: id, code: -32602, message: "Parameter 'operationId' must be a non-empty string.") : nil)
                 return
             }
             explicitOpKey = WireKey(prefix: "\(sessionId):op:", rawString: explicitOp)
@@ -1834,7 +1909,10 @@ final class RPCServer {
             isControlCancelScript: isControlCancelScript
         )
         if isEOFLine && sideEffecting {
-            finishWithIdRelease(hasId ? makeErrorJSON(id: id, code: -32000, message: "Action cancelled: Owning client disconnected.") : nil)
+            finishWithIdRelease(
+                hasId
+                    ? makeErrorJSON(id: id, code: -32000, message: "Action cancelled: Owning client disconnected.")
+                    : nil)
             return
         }
 
@@ -1845,7 +1923,11 @@ final class RPCServer {
                 if Self.mutatingMethods.contains(method) && !isDryRunScript {
                     inputEngine.releaseIdleSessionHolds(sessionId: sessionId)
                 }
-                finishWithIdRelease(hasId ? makeErrorJSON(id: id, code: -32602, message: "Duplicate live operation token is already in flight.") : nil)
+                finishWithIdRelease(
+                    hasId
+                        ? makeErrorJSON(
+                            id: id, code: -32602, message: "Duplicate live operation token is already in flight.") : nil
+                )
                 return
             }
         }
@@ -1859,7 +1941,10 @@ final class RPCServer {
         // 2. Bounded async control lane (`overlay.list`, `permissions.status`, `shutdown`) (#10, #14)
         if Self.asyncControlMethods.contains(method) {
             guard tryAcquireAsyncControlSlot(sessionId: sessionId) else {
-                finishAllReservations(hasId ? makeErrorJSON(id: id, code: -32008, message: "Server busy: too many in-flight control requests.") : nil)
+                finishAllReservations(
+                    hasId
+                        ? makeErrorJSON(
+                            id: id, code: -32008, message: "Server busy: too many in-flight control requests.") : nil)
                 return
             }
             let token = CancellationToken(session: sessionLifetime)
@@ -1876,7 +1961,8 @@ final class RPCServer {
                 }
             }
             let shouldRegisterToken = sideEffecting || overlayListOrder != nil
-            let tokenKeys = shouldRegisterToken
+            let tokenKeys =
+                shouldRegisterToken
                 ? registerSideEffectToken(
                     token,
                     sessionId: sessionId,
@@ -1893,7 +1979,9 @@ final class RPCServer {
             let runControlBody: () -> Void = {
                 autoreleasepool {
                     do {
-                        let resultAny = try self.dispatchNonMutating(method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId, token: token)
+                        let resultAny = try self.dispatchNonMutating(
+                            method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId,
+                            token: token)
                         wrappedControlCompletion(hasId ? self.makeResultJSON(id: id, result: resultAny) : nil)
                     } catch {
                         wrappedControlCompletion(self.formatErrorResponse(id: id, hasId: hasId, error: error))
@@ -1905,17 +1993,24 @@ final class RPCServer {
                     guard turnOK else {
                         token.clearCancelHandler()
                         order.gate.completeTurn(ticket: order.ticket, registrationId: nil)
-                        wrappedControlCompletion(self.formatErrorResponse(id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled")))
+                        wrappedControlCompletion(
+                            self.formatErrorResponse(
+                                id: id, hasId: hasId,
+                                error: InputEngineError.operationCancelled("Operation was cancelled")))
                         return
                     }
                     token.clearCancelHandler()
-                    order.gate.whenSessionExecIdle(token: token, allowRevokedSession: true, on: self.controlQueue) { idleOK in
+                    order.gate.whenSessionExecIdle(token: token, allowRevokedSession: true, on: self.controlQueue) {
+                        idleOK in
                         defer {
                             token.clearCancelHandler()
                             order.gate.completeTurn(ticket: order.ticket, registrationId: nil)
                         }
                         guard idleOK, !token.isExplicitlyCancelled else {
-                            wrappedControlCompletion(self.formatErrorResponse(id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled")))
+                            wrappedControlCompletion(
+                                self.formatErrorResponse(
+                                    id: id, hasId: hasId,
+                                    error: InputEngineError.operationCancelled("Operation was cancelled")))
                             return
                         }
                         runControlBody()
@@ -1933,7 +2028,8 @@ final class RPCServer {
         let isMutating = Self.mutatingMethods.contains(method) && !isDryRunScript
 
         guard tryAcquireWorkSlot(sessionId: sessionId) else {
-            finishAllReservations(hasId ? makeErrorJSON(id: id, code: -32008, message: "Server busy: too many in-flight requests.") : nil)
+            finishAllReservations(
+                hasId ? makeErrorJSON(id: id, code: -32008, message: "Server busy: too many in-flight requests.") : nil)
             return
         }
         let wrappedWorkCompletion: (String?) -> Void = { [weak self] reply in
@@ -1958,7 +2054,8 @@ final class RPCServer {
             }
             let capTask = Task {
                 do {
-                    let resultAny = try await self.dispatchAsyncCapture(params: params, paramLexemes: paramLexemes, token: token)
+                    let resultAny = try await self.dispatchAsyncCapture(
+                        params: params, paramLexemes: paramLexemes, token: token)
                     finishCapture(hasId ? self.makeResultJSON(id: id, result: resultAny) : nil)
                 } catch {
                     finishCapture(self.formatErrorResponse(id: id, hasId: hasId, error: error))
@@ -2028,11 +2125,15 @@ final class RPCServer {
                 guard turnOK else {
                     token.clearCancelHandler()
                     gate.completeTurn(ticket: ticket, registrationId: nil)
-                    finishOrdered(self.formatErrorResponse(id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled")))
+                    finishOrdered(
+                        self.formatErrorResponse(
+                            id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled"))
+                    )
                     return
                 }
                 token.clearCancelHandler()
-                gate.whenSessionExecIdle(token: token, allowRevokedSession: isReadOnlyOrdered, on: self.workQueue) { idleOK in
+                gate.whenSessionExecIdle(token: token, allowRevokedSession: isReadOnlyOrdered, on: self.workQueue) {
+                    idleOK in
                     self.dispatchOrderedSideEffect(
                         method: method,
                         params: params,
@@ -2056,7 +2157,8 @@ final class RPCServer {
         // Register EVERY `ax.snapshot` (including `enableAccessibility: false`) as individually cancellable,
         // but mark read-only `enableAccessibility: false` with `cancelOnEOF: false` so stdio EOF lets it finish (#5, #11).
         let cancellable = sideEffecting || method == "ax.snapshot"
-        let tokenKeys = cancellable
+        let tokenKeys =
+            cancellable
             ? registerSideEffectToken(
                 token,
                 sessionId: sessionId,
@@ -2073,7 +2175,8 @@ final class RPCServer {
         workQueue.async {
             autoreleasepool {
                 do {
-                    let resultAny = try self.dispatchNonMutating(method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId, token: token)
+                    let resultAny = try self.dispatchNonMutating(
+                        method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId, token: token)
                     finishNonMutating(hasId ? self.makeResultJSON(id: id, result: resultAny) : nil)
                 } catch {
                     finishNonMutating(self.formatErrorResponse(id: id, hasId: hasId, error: error))
@@ -2101,7 +2204,10 @@ final class RPCServer {
 
         switch method {
         case "ping":
-            return ["ok": true, "engine": "freefall-engine", "version": "0.1.0", "pid": ProcessInfo.processInfo.processIdentifier]
+            return [
+                "ok": true, "engine": "freefall-engine", "version": "0.1.0",
+                "pid": ProcessInfo.processInfo.processIdentifier
+            ]
 
         case "safety.status":
             return try toJSONObj(inputEngine.safetyStatus())
@@ -2130,12 +2236,16 @@ final class RPCServer {
             } else if let reqId = params["requestId"] {
                 if let num = reqId as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
                     guard let reqLex = paramLexemes["requestId"],
-                          JSONNumericLexemeInspector.isCanonicalSafeIntegerLexeme(reqLex) else {
-                        throw RPCError(code: -32602, message: "request.cancel numeric 'requestId' must be an exact canonical safe integer.")
+                        JSONNumericLexemeInspector.isCanonicalSafeIntegerLexeme(reqLex)
+                    else {
+                        throw RPCError(
+                            code: -32602,
+                            message: "request.cancel numeric 'requestId' must be an exact canonical safe integer.")
                     }
                 }
                 guard let rk = typedIdWireKey(reqId) else {
-                    throw RPCError(code: -32602, message: "request.cancel 'requestId' must be a string or canonical safe integer.")
+                    throw RPCError(
+                        code: -32602, message: "request.cancel 'requestId' must be a string or canonical safe integer.")
                 }
                 var b = Array("\(sessionId):id:".utf8)
                 b.append(contentsOf: rk.bytes)
@@ -2145,7 +2255,8 @@ final class RPCServer {
             } else {
                 throw RPCError(code: -32602, message: "request.cancel requires 'operationId' or 'requestId'.")
             }
-            let cancelledRegId = inputEngine.inputGuard.cancelOperation(key: lookupKey, byExplicitOpId: byExplicitOp) { regId in
+            let cancelledRegId = inputEngine.inputGuard.cancelOperation(key: lookupKey, byExplicitOpId: byExplicitOp) {
+                regId in
                 inputEngine.releaseOperationLocked(regId)
             }
             if let regId = cancelledRegId {
@@ -2160,7 +2271,9 @@ final class RPCServer {
             guard let approve = try requiredBool(params, "approve") else {
                 throw RPCError(code: -32602, message: "confirm.respond requires boolean 'approve'.")
             }
-            guard let cid = try optionalString(params, "id"), !cid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let cid = try optionalString(params, "id"),
+                !cid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
                 throw RPCError(code: -32602, message: "confirm.respond requires exact non-empty confirmation 'id'.")
             }
             // Reject affirmative approvals arriving on EOF (#5)
@@ -2185,6 +2298,51 @@ final class RPCServer {
                     }
                 }
             }
+            return ["ok": true]
+
+        case "voice.status":
+            return try toJSONObj(voiceEngine.status())
+
+        case "voice.poll":
+            let sinceRaw = try optionalInt(params, "sinceSeq", lexemes: paramLexemes) ?? 0
+            let sinceSeq = UInt64(max(0, sinceRaw))
+            let limit = try optionalInt(params, "limit", lexemes: paramLexemes) ?? 64
+            let polled = voiceEngine.poll(sinceSeq: sinceSeq, limit: limit)
+            return [
+                "events": try toJSONObj(polled.events),
+                "latestSeq": polled.latestSeq,
+                "status": try toJSONObj(polled.status)
+            ]
+
+        case "voice.interpret":
+            guard let transcript = try optionalString(params, "transcript") else {
+                throw RPCError(code: -32602, message: "voice.interpret requires string 'transcript'.")
+            }
+            let modeRaw = try optionalString(params, "mode") ?? VoiceListenMode.liveReact.rawValue
+            guard let mode = VoiceListenMode(rawValue: modeRaw) else {
+                throw RPCError(
+                    code: -32602,
+                    message: "Invalid voice mode '\(modeRaw)'. Expected live_react, dictate, or transcribe_only.")
+            }
+            let isFinal = try optionalBool(params, "isFinal") ?? true
+            let res = voiceEngine.interpret(transcript: transcript, mode: mode, isFinal: isFinal)
+            return [
+                "intent": try toJSONObj(res.intent),
+                "interpretMs": (res.interpretMs * 1000.0).rounded() / 1000.0
+            ]
+
+        case "voice.speak":
+            guard let text = try optionalString(params, "text"),
+                !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else {
+                throw RPCError(code: -32602, message: "voice.speak requires non-empty string 'text'.")
+            }
+            let rate = try optionalDouble(params, "rate")
+            voiceEngine.speaker.speak(text, rate: rate.map { Float($0) })
+            return ["ok": true]
+
+        case "voice.stop_speaking":
+            voiceEngine.speaker.stopImmediately()
             return ["ok": true]
 
         default:
@@ -2228,7 +2386,8 @@ final class RPCServer {
             onResult: @escaping (Result<T, Error>) -> Void
         ) {
             orderedGate.enterInFlightExec()
-            inputEngine.runSerializedAsync(registration: reg, releaseSessionOnError: releaseSessionOnError, work: work) { res in
+            inputEngine.runSerializedAsync(registration: reg, releaseSessionOnError: releaseSessionOnError, work: work)
+            { res in
                 // Enqueue reply BEFORE releasing exec-idle waiters so pipelined responses preserve exact order!
                 onResult(res)
                 orderedGate.leaveInFlightExec()
@@ -2238,7 +2397,8 @@ final class RPCServer {
         func resolveMapper() throws -> (UInt32, CoordinateMapper, UInt64) {
             let displayId = try optionalUInt32(params, "displayId", lexemes: paramLexemes)
             let maxWidth = try optionalInt(params, "maxWidth", lexemes: paramLexemes) ?? 1440
-            let (disp, mapper, dispGen) = try ScreenCaptureEngine.resolveDisplayAndMapper(displayId: displayId, maxWidth: maxWidth)
+            let (disp, mapper, dispGen) = try ScreenCaptureEngine.resolveDisplayAndMapper(
+                displayId: displayId, maxWidth: maxWidth)
             return (disp.displayId, mapper, dispGen)
         }
 
@@ -2249,7 +2409,8 @@ final class RPCServer {
             case "input.move":
                 let (_, mapper, dispGen) = try resolveMapper()
                 guard let x = try optionalDouble(params, "x"),
-                      let y = try optionalDouble(params, "y") else {
+                    let y = try optionalDouble(params, "y")
+                else {
                     throw RPCError(code: -32602, message: "input.move requires finite numeric x and y.")
                 }
                 let relative = try optionalBool(params, "relative") ?? false
@@ -2261,11 +2422,18 @@ final class RPCServer {
                     speed = cs
                 }
                 enqueueExec(work: {
-                    try self.inputEngine.move(x: x, y: y, relative: relative, speed: speed, mapper: mapper, displayConfigGen: dispGen, registration: reg)
+                    try self.inputEngine.move(
+                        x: x, y: y, relative: relative, speed: speed, mapper: mapper, displayConfigGen: dispGen,
+                        registration: reg)
                 }) { res in
                     switch res {
                     case .success(let moved):
-                        completion(hasId ? self.makeResultJSON(id: id, result: ["ok": true, "position": ["x": moved.picture.x, "y": moved.picture.y]]) : nil)
+                        completion(
+                            hasId
+                                ? self.makeResultJSON(
+                                    id: id,
+                                    result: ["ok": true, "position": ["x": moved.picture.x, "y": moved.picture.y]])
+                                : nil)
                     case .failure(let err):
                         completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
                     }
@@ -2276,7 +2444,8 @@ final class RPCServer {
                 let btn: MouseButtonKind
                 if let bs = try optionalString(params, "button") {
                     guard let b = MouseButtonKind(rawValue: bs) else {
-                        throw RPCError(code: -32602, message: "Invalid button '\(bs)'. Expected left, right, or middle.")
+                        throw RPCError(
+                            code: -32602, message: "Invalid button '\(bs)'. Expected left, right, or middle.")
                     }
                     btn = b
                 } else {
@@ -2292,8 +2461,10 @@ final class RPCServer {
                 let y: Double?
                 if hasXKey {
                     guard let xv = try optionalDouble(params, "x", allowNull: false),
-                          let yv = try optionalDouble(params, "y", allowNull: false) else {
-                        throw RPCError(code: -32602, message: "input.click x and y must be finite numbers when provided.")
+                        let yv = try optionalDouble(params, "y", allowNull: false)
+                    else {
+                        throw RPCError(
+                            code: -32602, message: "input.click x and y must be finite numbers when provided.")
                     }
                     x = xv; y = yv
                 } else {
@@ -2303,7 +2474,9 @@ final class RPCServer {
                     throw RPCError(code: -32602, message: "input.click count must be 1, 2, or 3.")
                 }
                 enqueueExec(work: {
-                    try self.inputEngine.click(button: btn, count: count, x: x, y: y, mapper: mapper, displayConfigGen: dispGen, registration: reg)
+                    try self.inputEngine.click(
+                        button: btn, count: count, x: x, y: y, mapper: mapper, displayConfigGen: dispGen,
+                        registration: reg)
                 }) { res in
                     switch res {
                     case .success:
@@ -2316,9 +2489,10 @@ final class RPCServer {
             case "input.drag":
                 let (_, mapper, dispGen) = try resolveMapper()
                 guard let x1 = try optionalDouble(params, "fromX", allowNull: false),
-                      let y1 = try optionalDouble(params, "fromY", allowNull: false),
-                      let x2 = try optionalDouble(params, "toX", allowNull: false),
-                      let y2 = try optionalDouble(params, "toY", allowNull: false) else {
+                    let y1 = try optionalDouble(params, "fromY", allowNull: false),
+                    let x2 = try optionalDouble(params, "toX", allowNull: false),
+                    let y2 = try optionalDouble(params, "toY", allowNull: false)
+                else {
                     throw RPCError(code: -32602, message: "input.drag requires numeric fromX, fromY, toX, toY.")
                 }
                 let btn: MouseButtonKind
@@ -2337,14 +2511,17 @@ final class RPCServer {
                     }
                     for wp in arr {
                         guard let wx = try optionalDouble(wp, "x", allowNull: false),
-                              let wy = try optionalDouble(wp, "y", allowNull: false) else {
+                            let wy = try optionalDouble(wp, "y", allowNull: false)
+                        else {
                             throw RPCError(code: -32602, message: "Each waypoint must have finite numeric x and y.")
                         }
                         wps.append(FFPoint(x: wx, y: wy))
                     }
                 }
                 enqueueExec(work: {
-                    try self.inputEngine.drag(from: FFPoint(x: x1, y: y1), to: FFPoint(x: x2, y: y2), waypoints: wps, button: btn, mapper: mapper, displayConfigGen: dispGen, registration: reg)
+                    try self.inputEngine.drag(
+                        from: FFPoint(x: x1, y: y1), to: FFPoint(x: x2, y: y2), waypoints: wps, button: btn,
+                        mapper: mapper, displayConfigGen: dispGen, registration: reg)
                 }) { res in
                     switch res {
                     case .success:
@@ -2398,12 +2575,19 @@ final class RPCServer {
                 guard let text = try optionalString(params, "text") else {
                     throw RPCError(code: -32602, message: "input.type requires string 'text'.")
                 }
+                let requireEditableFocus = try optionalBool(params, "requireEditableFocus") ?? false
+                let allowUnfocused = try optionalBool(params, "allowUnfocused") ?? false
+                let focusCheck: (() throws -> Void)? =
+                    (requireEditableFocus && !allowUnfocused)
+                    ? { try self.axEngine.assertFocusedElementEditable() }
+                    : nil
                 enqueueExec(work: {
-                    try self.inputEngine.typeText(text, registration: reg)
+                    try self.inputEngine.typeText(text, registration: reg, beforeTypeCheck: focusCheck)
                 }) { res in
                     switch res {
                     case .success:
-                        completion(hasId ? self.makeResultJSON(id: id, result: ["ok": true, "length": text.count]) : nil)
+                        completion(
+                            hasId ? self.makeResultJSON(id: id, result: ["ok": true, "length": text.count]) : nil)
                     case .failure(let err):
                         completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
                     }
@@ -2411,14 +2595,19 @@ final class RPCServer {
 
             case "input.hotkey":
                 guard let name = try optionalString(params, "name"), let hk = SymbolicHotKeyName.parse(name) else {
-                    throw RPCError(code: -32602, message: "Unknown symbolic hotkey. Valid values: \(SymbolicHotKeyName.allCases.map(\.rawValue).joined(separator: ", "))")
+                    throw RPCError(
+                        code: -32602,
+                        message:
+                            "Unknown symbolic hotkey. Valid values: \(SymbolicHotKeyName.allCases.map(\.rawValue).joined(separator: ", "))"
+                    )
                 }
                 enqueueExec(work: {
                     try self.inputEngine.triggerSymbolicHotKey(hk, registration: reg)
                 }) { res in
                     switch res {
                     case .success:
-                        completion(hasId ? self.makeResultJSON(id: id, result: ["ok": true, "hotkey": hk.rawValue]) : nil)
+                        completion(
+                            hasId ? self.makeResultJSON(id: id, result: ["ok": true, "hotkey": hk.rawValue]) : nil)
                     case .failure(let err):
                         completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
                     }
@@ -2454,12 +2643,21 @@ final class RPCServer {
                         (resolvedDisplayId, mapper, dispGen) = try resolveMapper()
                     }
                 }
+                let requireEditableFocus = try optionalBool(params, "requireEditableFocus") ?? false
+                let allowUnfocused = try optionalBool(params, "allowUnfocused") ?? false
+                let focusCheck: (() throws -> Void)? =
+                    (requireEditableFocus && !allowUnfocused)
+                    ? { try self.axEngine.assertFocusedElementEditable() }
+                    : nil
                 enqueueExec(work: {
-                    try self.inputEngine.executeParsedCommands(commands, mapper: mapper, displayId: resolvedDisplayId, displayConfigGen: dispGen, registration: reg)
+                    try self.inputEngine.executeParsedCommands(
+                        commands, mapper: mapper, displayId: resolvedDisplayId, displayConfigGen: dispGen,
+                        registration: reg, beforeTypeCheck: focusCheck)
                 }) { res in
                     switch res {
                     case .success(let executed):
-                        completion(hasId ? self.makeResultJSON(id: id, result: ["ok": true, "executed": executed]) : nil)
+                        completion(
+                            hasId ? self.makeResultJSON(id: id, result: ["ok": true, "executed": executed]) : nil)
                     case .failure(let err):
                         completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
                     }
@@ -2467,13 +2665,15 @@ final class RPCServer {
 
             case "ax.action":
                 guard let elementID = try optionalInt(params, "elementID", allowNull: false, lexemes: paramLexemes),
-                      let action = try optionalString(params, "action") else {
+                    let action = try optionalString(params, "action")
+                else {
                     throw RPCError(code: -32602, message: "ax.action requires integer elementID and string action.")
                 }
                 let value = try optionalString(params, "value")
                 let revision = try optionalInt(params, "revision", lexemes: paramLexemes)
                 let pid = try optionalPID(params, "pid", lexemes: paramLexemes)
-                let scopeKey = AccessibilityEngine.scopeKey(sessionId: sessionId, explicitKey: try optionalString(params, "sessionKey"))
+                let scopeKey = AccessibilityEngine.scopeKey(
+                    sessionId: sessionId, explicitKey: try optionalString(params, "sessionKey"))
                 enqueueExec(work: {
                     try self.axEngine.performAction(
                         scopeKey: scopeKey,
@@ -2502,16 +2702,84 @@ final class RPCServer {
 
             case "app.activate":
                 guard let target = try optionalString(params, "app") else {
-                    throw RPCError(code: -32602, message: "app.activate requires string 'app' (name or bundle identifier).")
+                    throw RPCError(
+                        code: -32602, message: "app.activate requires string 'app' (name or bundle identifier).")
                 }
                 enqueueExec(work: {
-                    try self.axEngine.activateApp(nameOrBundleId: target, preMutationAuthorize: {
-                        try self.inputEngine.inputGuard.checkActive(registration: reg)
-                    })
+                    try self.axEngine.activateApp(
+                        nameOrBundleId: target,
+                        preMutationAuthorize: {
+                            try self.inputEngine.inputGuard.checkActive(registration: reg)
+                        })
                 }) { res in
                     switch res {
                     case .success(let act):
-                        completion(hasId ? self.makeResultJSON(id: id, result: ["ok": act.ok, "appName": act.appName, "pid": act.pid]) : nil)
+                        completion(
+                            hasId
+                                ? self.makeResultJSON(
+                                    id: id, result: ["ok": act.ok, "appName": act.appName, "pid": act.pid]) : nil)
+                    case .failure(let err):
+                        completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
+                    }
+                }
+
+            case "app.open_url":
+                guard let urlStr = try optionalString(params, "url") else {
+                    throw RPCError(code: -32602, message: "app.open_url requires string 'url' (http:// or https://).")
+                }
+                let appTarget = try optionalString(params, "app")
+                enqueueExec(work: {
+                    try self.axEngine.openURL(
+                        urlString: urlStr,
+                        appName: appTarget,
+                        preMutationAuthorize: {
+                            try self.inputEngine.inputGuard.checkActive(registration: reg)
+                        })
+                }) { res in
+                    switch res {
+                    case .success(let opened):
+                        var payload: [String: Any] = ["ok": opened.ok, "url": opened.url]
+                        if let appName = opened.appName {
+                            payload["appName"] = appName
+                        }
+                        completion(hasId ? self.makeResultJSON(id: id, result: payload) : nil)
+                    case .failure(let err):
+                        completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
+                    }
+                }
+
+            case "confirm.request":
+                guard let rawMsg = try optionalString(params, "message") else {
+                    throw RPCError(code: -32602, message: "confirm.request requires string 'message'.")
+                }
+                let trimmedMsg = rawMsg.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedMsg.isEmpty else {
+                    throw RPCError(code: -32602, message: "confirm.request 'message' cannot be empty.")
+                }
+                let safeMsg = String(trimmedMsg.prefix(280))
+                let timeoutMs = min(
+                    120_000, max(1_000, try optionalInt(params, "timeoutMs", lexemes: paramLexemes) ?? 60_000))
+                let cid = "confirm-\(UUID().uuidString.prefix(12))"
+                enqueueExec(work: { () -> [String: Any] in
+                    let outcome = self.inputEngine.inputGuard.awaitConfirmation(
+                        id: cid,
+                        registration: reg,
+                        displayId: 0,
+                        timeoutMs: timeoutMs,
+                        message: safeMsg
+                    )
+                    switch outcome {
+                    case .approved:
+                        return ["approved": true, "id": cid]
+                    case .cancelled(let reason):
+                        return ["approved": false, "id": cid, "reason": reason]
+                    case .timedOut:
+                        return ["approved": false, "id": cid, "timedOut": true, "reason": "Approval timed out"]
+                    }
+                }) { res in
+                    switch res {
+                    case .success(let payload):
+                        completion(hasId ? self.makeResultJSON(id: id, result: payload) : nil)
                     case .failure(let err):
                         completion(self.formatErrorResponse(id: id, hasId: hasId, error: err))
                     }
@@ -2544,7 +2812,9 @@ final class RPCServer {
             orderedGate.completeTurn(ticket: orderedTicket, registrationId: nil)
         }
         guard idleOK else {
-            completion(formatErrorResponse(id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled")))
+            completion(
+                formatErrorResponse(
+                    id: id, hasId: hasId, error: InputEngineError.operationCancelled("Operation was cancelled")))
             return
         }
 
@@ -2567,14 +2837,17 @@ final class RPCServer {
                 var newPressMs: Int? = nil
                 if let v = try optionalInt(params, "pressMilliseconds", lexemes: paramLexemes) {
                     guard InputSettings.pressMsRange.contains(v) else {
-                        throw RPCError(code: -32602, message: "pressMilliseconds must be in \(InputSettings.pressMsRange).")
+                        throw RPCError(
+                            code: -32602, message: "pressMilliseconds must be in \(InputSettings.pressMsRange).")
                     }
                     newPressMs = v
                 }
                 var newTextMs: Int? = nil
                 if let v = try optionalInt(params, "textEventMilliseconds", lexemes: paramLexemes) {
                     guard InputSettings.textEventMsRange.contains(v) else {
-                        throw RPCError(code: -32602, message: "textEventMilliseconds must be in \(InputSettings.textEventMsRange).")
+                        throw RPCError(
+                            code: -32602, message: "textEventMilliseconds must be in \(InputSettings.textEventMsRange)."
+                        )
                     }
                     newTextMs = v
                 }
@@ -2587,8 +2860,9 @@ final class RPCServer {
                     }
                     newDockHeight = v
                 }
-                let hasMutation = newCursorSpeed != nil || newPressMs != nil || newTextMs != nil ||
-                    newKeepBelowMenu != nil || newAvoidDock != nil || newDockHeight != nil
+                let hasMutation =
+                    newCursorSpeed != nil || newPressMs != nil || newTextMs != nil || newKeepBelowMenu != nil
+                    || newAvoidDock != nil || newDockHeight != nil
                 if !hasMutation {
                     let obj = try toJSONObj(inputEngine.currentSettings())
                     completion(hasId ? makeResultJSON(id: id, result: obj) : nil)
@@ -2611,14 +2885,17 @@ final class RPCServer {
             }
 
             // Ordered overlay mutations (`overlay.draw`, `overlay.draw_dsl`, `overlay.clear`) (#8, #10)
-            let resultAny = try dispatchNonMutating(method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId, token: token)
+            let resultAny = try dispatchNonMutating(
+                method: method, params: params, paramLexemes: paramLexemes, sessionId: sessionId, token: token)
             completion(hasId ? makeResultJSON(id: id, result: resultAny) : nil)
         } catch {
             completion(formatErrorResponse(id: id, hasId: hasId, error: error))
         }
     }
 
-    private func dispatchAsyncCapture(params: [String: Any], paramLexemes: [String: String], token: CancellationToken) async throws -> Any {
+    private func dispatchAsyncCapture(params: [String: Any], paramLexemes: [String: String], token: CancellationToken)
+        async throws -> Any
+    {
         let displayId = try optionalUInt32(params, "displayId", lexemes: paramLexemes)
         let maxWidth = try optionalInt(params, "maxWidth", lexemes: paramLexemes) ?? 1440
         let format = try optionalString(params, "format") ?? "jpeg"
@@ -2632,7 +2909,9 @@ final class RPCServer {
         let minFrameSeq = UInt64(rawMinSeq)
         let maxAllowedSeq = ScreenCaptureEngine.currentFrameSequence() &+ 1
         guard minFrameSeq <= 9_007_199_254_740_991 && minFrameSeq <= maxAllowedSeq else {
-            throw RPCError(code: -32602, message: "minFrameSequence (\(minFrameSeq)) exceeds current frame sequence horizon (\(maxAllowedSeq)).")
+            throw RPCError(
+                code: -32602,
+                message: "minFrameSequence (\(minFrameSeq)) exceeds current frame sequence horizon (\(maxAllowedSeq)).")
         }
         let maxFrameAgeMs = try optionalDouble(params, "maxFrameAgeMs") ?? 250.0
         let outputPath = try optionalString(params, "outputPath")
@@ -2640,11 +2919,13 @@ final class RPCServer {
         var region: FFRect? = nil
         if let rawRegion = params["region"] {
             guard let r = rawRegion as? [String: Any],
-                  let rx = try optionalDouble(r, "x"),
-                  let ry = try optionalDouble(r, "y"),
-                  let rw = try optionalDouble(r, "width"),
-                  let rh = try optionalDouble(r, "height") else {
-                throw RPCError(code: -32602, message: "region must be an object with finite numeric x, y, width, height.")
+                let rx = try optionalDouble(r, "x"),
+                let ry = try optionalDouble(r, "y"),
+                let rw = try optionalDouble(r, "width"),
+                let rh = try optionalDouble(r, "height")
+            else {
+                throw RPCError(
+                    code: -32602, message: "region must be an object with finite numeric x, y, width, height.")
             }
             region = FFRect(x: rx, y: ry, width: rw, height: rh)
         }
@@ -2684,7 +2965,8 @@ final class RPCServer {
         func resolveMapper() throws -> (UInt32, CoordinateMapper) {
             let displayId = try optionalUInt32(params, "displayId", lexemes: paramLexemes)
             let maxWidth = try optionalInt(params, "maxWidth", lexemes: paramLexemes) ?? 1440
-            let (disp, mapper, _) = try ScreenCaptureEngine.resolveDisplayAndMapper(displayId: displayId, maxWidth: maxWidth)
+            let (disp, mapper, _) = try ScreenCaptureEngine.resolveDisplayAndMapper(
+                displayId: displayId, maxWidth: maxWidth)
             return (disp.displayId, mapper)
         }
 
@@ -2737,10 +3019,15 @@ final class RPCServer {
             let commands = try SkydiveCommandParser.parseScript(script)
             for cmd in commands {
                 guard cmd.isDrawingOnly else {
-                    throw RPCError(code: -32602, message: "overlay.draw_dsl only accepts drawing or clear_annotations commands.")
+                    throw RPCError(
+                        code: -32602, message: "overlay.draw_dsl only accepts drawing or clear_annotations commands.")
                 }
-                if case let .draw(ann) = cmd, ann.id.hasPrefix(DrawingOverlayManager.reservedConfirmationPrefix) {
-                    throw RPCError(code: -32602, message: "Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts.")
+                if case .draw(let ann) = cmd, ann.id.hasPrefix(DrawingOverlayManager.reservedConfirmationPrefix) {
+                    throw RPCError(
+                        code: -32602,
+                        message:
+                            "Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts."
+                    )
                 }
             }
             let (resolvedDisplayId, mapper) = try resolveMapper()
@@ -2749,13 +3036,13 @@ final class RPCServer {
             var batchOps: [OverlayBatchOp] = []
             for cmd in commands {
                 switch cmd {
-                case var .draw(ann):
+                case .draw(var ann):
                     ann.displayId = resolvedDisplayId
                     ann.pictureWidth = mapper.pictureWidth
                     ann.pictureHeight = mapper.pictureHeight
                     try ann.validate()
                     batchOps.append(.upsert(ann))
-                case let .clearAnnotations(id):
+                case .clearAnnotations(let id):
                     batchOps.append(.clear(id))
                 default:
                     break
@@ -2769,7 +3056,11 @@ final class RPCServer {
             let (resolvedDisplayId, mapper) = try resolveMapper()
             let ann = try parseAnnotationParams(params, displayId: resolvedDisplayId, mapper: mapper)
             if ann.id.hasPrefix(DrawingOverlayManager.reservedConfirmationPrefix) {
-                throw RPCError(code: -32602, message: "Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts.")
+                throw RPCError(
+                    code: -32602,
+                    message:
+                        "Annotation ID prefix '\(DrawingOverlayManager.reservedConfirmationPrefix)' is reserved for confirmation prompts."
+                )
             }
             try ann.validate()
             let syncRender = try optionalBool(params, "syncRender") ?? false
@@ -2794,11 +3085,12 @@ final class RPCServer {
             let (_, mapper) = try resolveMapper()
             let appName = try optionalString(params, "appName")
             let pid = try optionalPID(params, "pid", lexemes: paramLexemes)
-            let maxDepth = try optionalInt(params, "maxDepth", lexemes: paramLexemes) ?? 14
-            let maxElements = try optionalInt(params, "maxElements", lexemes: paramLexemes) ?? 350
+            let maxDepth = min(32, max(1, try optionalInt(params, "maxDepth", lexemes: paramLexemes) ?? 14))
+            let maxElements = min(2000, max(1, try optionalInt(params, "maxElements", lexemes: paramLexemes) ?? 350))
             let diffOnly = try optionalBool(params, "diffOnly") ?? false
             let enableAX = try optionalBool(params, "enableAccessibility") ?? true
-            let scopeKey = AccessibilityEngine.scopeKey(sessionId: sessionId, explicitKey: try optionalString(params, "sessionKey"))
+            let scopeKey = AccessibilityEngine.scopeKey(
+                sessionId: sessionId, explicitKey: try optionalString(params, "sessionKey"))
             let snap = try axEngine.snapshot(
                 scopeKey: scopeKey,
                 appName: appName,
@@ -2819,9 +3111,181 @@ final class RPCServer {
             let iterations = min(200, max(1, try optionalInt(params, "iterations", lexemes: paramLexemes) ?? 50))
             return try runAXBenchmark(targetRawNodes: nodeCount, iterations: iterations)
 
+        case "voice.warmup":
+            let locale = try optionalString(params, "locale") ?? "en_US"
+            return try awaitBlocking {
+                try await self.voiceEngine.warmup(locale: locale)
+            }
+
+        case "voice.start":
+            let modeRaw = try optionalString(params, "mode") ?? VoiceListenMode.liveReact.rawValue
+            guard let mode = VoiceListenMode(rawValue: modeRaw) else {
+                throw RPCError(
+                    code: -32602,
+                    message: "Invalid voice mode '\(modeRaw)'. Expected live_react, dictate, or transcribe_only.")
+            }
+            let locale = try optionalString(params, "locale") ?? "en_US"
+            let autoEndpointMs = try optionalInt(params, "autoEndpointMs", lexemes: paramLexemes) ?? 700
+            let partialReact = try optionalBool(params, "partialReact") ?? true
+            let continuous = try optionalBool(params, "continuous") ?? true
+            let spokenFeedback = try optionalBool(params, "spokenFeedback") ?? false
+            let speculative = try optionalBool(params, "speculativeFirstPartial") ?? true
+            let opts = VoiceStartOptions(
+                mode: mode,
+                locale: locale,
+                autoEndpointMs: autoEndpointMs,
+                partialReact: partialReact,
+                continuous: continuous,
+                spokenFeedback: spokenFeedback,
+                speculativeFirstPartial: speculative
+            )
+            let snap: VoiceStatusSnapshot = try awaitBlocking {
+                try await self.voiceEngine.start(options: opts)
+            }
+            return try toJSONObj(snap)
+
+        case "voice.set_mode":
+            guard let modeRaw = try optionalString(params, "mode"), let mode = VoiceListenMode(rawValue: modeRaw) else {
+                throw RPCError(
+                    code: -32602,
+                    message: "voice.set_mode requires 'mode' in live_react, dictate, or transcribe_only.")
+            }
+            return try toJSONObj(voiceEngine.setMode(mode))
+
+        case "voice.stop":
+            let finalize = try optionalBool(params, "finalize") ?? true
+            let snap: VoiceStatusSnapshot = try awaitBlocking {
+                await self.voiceEngine.stop(finalize: finalize)
+            }
+            return try toJSONObj(snap)
+
+        case "voice.inject_wav":
+            guard let wavPath = try optionalString(params, "wavPath"), !wavPath.isEmpty else {
+                throw RPCError(code: -32602, message: "voice.inject_wav requires string 'wavPath'.")
+            }
+            let modeRaw = try optionalString(params, "mode") ?? VoiceListenMode.transcribeOnly.rawValue
+            guard let mode = VoiceListenMode(rawValue: modeRaw) else {
+                throw RPCError(
+                    code: -32602,
+                    message: "Invalid voice mode '\(modeRaw)'. Expected live_react, dictate, or transcribe_only.")
+            }
+            let locale = try optionalString(params, "locale") ?? "en_US"
+            let autoEndpointMs = try optionalInt(params, "autoEndpointMs", lexemes: paramLexemes) ?? 700
+            let partialReact = try optionalBool(params, "partialReact") ?? true
+            let continuous = try optionalBool(params, "continuous") ?? true
+            let spokenFeedback = try optionalBool(params, "spokenFeedback") ?? false
+            let speculative = try optionalBool(params, "speculativeFirstPartial") ?? true
+            let chunkMs = try optionalDouble(params, "chunkMs") ?? 20.0
+            let trailingSilenceMs = try optionalInt(params, "trailingSilenceMs", lexemes: paramLexemes) ?? 1100
+            let opts = VoiceStartOptions(
+                mode: mode,
+                locale: locale,
+                autoEndpointMs: autoEndpointMs,
+                partialReact: partialReact,
+                continuous: continuous,
+                spokenFeedback: spokenFeedback,
+                speculativeFirstPartial: speculative
+            )
+            let snap: VoiceStatusSnapshot = try awaitBlocking {
+                try await self.voiceEngine.injectWav(
+                    wavPath: wavPath,
+                    options: opts,
+                    chunkMs: chunkMs,
+                    trailingSilenceMs: trailingSilenceMs
+                )
+            }
+            return try toJSONObj(snap)
+
+        case "bench.voice_warm_start":
+            let iterations = min(20, max(1, try optionalInt(params, "iterations", lexemes: paramLexemes) ?? 5))
+            let locale = try optionalString(params, "locale") ?? "en_US"
+            let samples: [Double] = try awaitBlocking {
+                try await self.voiceEngine.benchmarkWarmStart(iterations: iterations, localeId: locale)
+            }
+            return ["ok": true, "samplesMs": samples]
+
+        case "bench.voice_clip":
+            guard let wavPath = try optionalString(params, "wavPath"), !wavPath.isEmpty else {
+                throw RPCError(code: -32602, message: "bench.voice_clip requires string 'wavPath'.")
+            }
+            let clipName = try optionalString(params, "clipName") ?? URL(fileURLWithPath: wavPath).lastPathComponent
+            let executeReflex = try optionalBool(params, "executeReflex") ?? false
+            let speculative = try optionalBool(params, "speculativeFirstPartial") ?? true
+            let chunkMs = try optionalDouble(params, "chunkMs") ?? 20.0
+            let locale = try optionalString(params, "locale") ?? "en_US"
+            let res: VoiceBenchmarkClipResult = try awaitBlocking {
+                try await self.voiceEngine.benchmarkClip(
+                    wavPath: wavPath,
+                    clipName: clipName,
+                    executeReflex: executeReflex,
+                    speculativeFirstPartial: speculative,
+                    chunkMs: chunkMs,
+                    localeId: locale
+                )
+            }
+            return try toJSONObj(res)
+
+        case "bench.voice_interpret":
+            let iterations = min(5000, max(10, try optionalInt(params, "iterations", lexemes: paramLexemes) ?? 500))
+            return runVoiceInterpretBenchmark(iterations: iterations)
+
         default:
             throw RPCError(code: -32601, message: "Method not found: '\(method)'.")
         }
+    }
+
+    private func awaitBlocking<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) throws -> T {
+        let sem = DispatchSemaphore(value: 0)
+        let box = NSLock()
+        var out: Result<T, Error>?
+        Task.detached(priority: .userInitiated) {
+            do {
+                let val = try await body()
+                box.withLock { out = .success(val) }
+            } catch {
+                box.withLock { out = .failure(error) }
+            }
+            sem.signal()
+        }
+        sem.wait()
+        let finalRes = box.withLock { out! }
+        return try finalRes.get()
+    }
+
+    private func runVoiceInterpretBenchmark(iterations: Int) -> [String: Any] {
+        let corpus: [(String, VoiceListenMode, Bool)] = [
+            ("Stop!", .liveReact, false),
+            ("Scroll down a lot", .liveReact, true),
+            ("Open Safari", .liveReact, true),
+            ("Click the Export button", .liveReact, true),
+            ("Clear annotations", .liveReact, true),
+            ("Type hello world", .liveReact, true),
+            ("Undo", .liveReact, true),
+            ("Highlight here", .liveReact, true),
+            ("Open Notes and summarize today's checklist", .liveReact, true),
+            ("Delete all files on my desktop", .liveReact, true)
+        ]
+        var samples: [Double] = []
+        samples.reserveCapacity(iterations)
+        for i in 0..<iterations {
+            let item = corpus[i % corpus.count]
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            _ = VoiceInterpreter.interpret(
+                transcript: item.0, mode: item.1, isFinal: item.2, hasPendingConfirmation: false, isGoalRunning: true)
+            let dt = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+            samples.append(dt)
+        }
+        samples.sort()
+        let p50 = samples[samples.count / 2]
+        let p95 = samples[min(samples.count - 1, Int(Double(samples.count) * 0.95))]
+        let maxV = samples.last ?? 0
+        return [
+            "ok": true,
+            "iterations": iterations,
+            "p50Ms": (p50 * 1000.0).rounded() / 1000.0,
+            "p95Ms": (p95 * 1000.0).rounded() / 1000.0,
+            "maxMs": (maxV * 1000.0).rounded() / 1000.0
+        ]
     }
 
     private func runAXBenchmark(targetRawNodes: Int, iterations: Int) throws -> [String: Any] {
@@ -2832,33 +3296,48 @@ final class RPCServer {
             let gPath = [groupIdx]
             let subChildren: [RawAXNode] = [
                 RawAXNode(role: "AXGroup", enabled: false, sourcePath: gPath + [0]),
-                RawAXNode(role: "AXGroup", children: [
-                    RawAXNode(role: "AXGroup", children: [
+                RawAXNode(
+                    role: "AXGroup",
+                    children: [
                         RawAXNode(
-                            role: "AXButton",
-                            title: "Action \(groupIdx)",
-                            identifier: "btn-\(groupIdx)",
-                            actions: ["AXPress"],
-                            frame: FFRect(x: Double((groupIdx % 10) * 120), y: Double((groupIdx / 10) * 40), width: 100, height: 30),
-                            sourcePath: gPath + [1, 0, 0]
-                        )
-                    ], sourcePath: gPath + [1, 0])
-                ], sourcePath: gPath + [1]),
-                RawAXNode(role: "AXStaticText", title: "Label", frame: FFRect(x: 10, y: 10, width: 40, height: 14), sourcePath: gPath + [2]),
-                RawAXNode(role: "AXStaticText", title: "#\(groupIdx)", frame: FFRect(x: 52, y: 10, width: 30, height: 14), sourcePath: gPath + [3]),
-                RawAXNode(role: "AXGroup", children: [
-                    RawAXNode(role: "AXGeneric", sourcePath: gPath + [4, 0])
-                ], sourcePath: gPath + [4])
+                            role: "AXGroup",
+                            children: [
+                                RawAXNode(
+                                    role: "AXButton",
+                                    title: "Action \(groupIdx)",
+                                    identifier: "btn-\(groupIdx)",
+                                    actions: ["AXPress"],
+                                    frame: FFRect(
+                                        x: Double((groupIdx % 10) * 120), y: Double((groupIdx / 10) * 40), width: 100,
+                                        height: 30),
+                                    sourcePath: gPath + [1, 0, 0]
+                                )
+                            ], sourcePath: gPath + [1, 0])
+                    ], sourcePath: gPath + [1]),
+                RawAXNode(
+                    role: "AXStaticText", title: "Label", frame: FFRect(x: 10, y: 10, width: 40, height: 14),
+                    sourcePath: gPath + [2]),
+                RawAXNode(
+                    role: "AXStaticText", title: "#\(groupIdx)", frame: FFRect(x: 52, y: 10, width: 30, height: 14),
+                    sourcePath: gPath + [3]),
+                RawAXNode(
+                    role: "AXGroup",
+                    children: [
+                        RawAXNode(role: "AXGeneric", sourcePath: gPath + [4, 0])
+                    ], sourcePath: gPath + [4])
             ]
             children.append(RawAXNode(role: "AXGroup", children: subChildren, sourcePath: gPath))
             totalRaw += 9
             groupIdx += 1
         }
-        let rawTree1 = RawAXNode(role: "AXWindow", title: "Benchmark Electron App", identifier: "win-root", children: children, sourcePath: [])
+        let rawTree1 = RawAXNode(
+            role: "AXWindow", title: "Benchmark Electron App", identifier: "win-root", children: children,
+            sourcePath: [])
         var rawTree2 = rawTree1
         if !rawTree2.children.isEmpty {
             rawTree2.children[0].children[1].children[0].children[0].title = "Updated Action 0"
-            rawTree2.children.append(RawAXNode(role: "AXCheckBox", title: "New Toggle", identifier: "chk-new", sourcePath: [groupIdx]))
+            rawTree2.children.append(
+                RawAXNode(role: "AXCheckBox", title: "New Toggle", identifier: "chk-new", sourcePath: [groupIdx]))
         }
         let actualRawCount = rawTree2.totalNodeCount
 
@@ -2899,9 +3378,12 @@ final class RPCServer {
         ]
     }
 
-    private func parseAnnotationParams(_ params: [String: Any], displayId: UInt32, mapper: CoordinateMapper) throws -> OverlayAnnotation {
+    private func parseAnnotationParams(_ params: [String: Any], displayId: UInt32, mapper: CoordinateMapper) throws
+        -> OverlayAnnotation
+    {
         guard let kindStr = try optionalString(params, "kind"),
-              let kind = DrawingKind(rawValue: kindStr.lowercased()) else {
+            let kind = DrawingKind(rawValue: kindStr.lowercased())
+        else {
             throw RPCError(code: -32602, message: "Invalid or missing annotation 'kind'.")
         }
         let id = try optionalString(params, "id") ?? "ann-\(UUID().uuidString.prefix(8))"
@@ -2912,22 +3394,27 @@ final class RPCServer {
             }
             for p in arr {
                 guard let x = try optionalDouble(p, "x", allowNull: false),
-                      let y = try optionalDouble(p, "y", allowNull: false) else {
+                    let y = try optionalDouble(p, "y", allowNull: false)
+                else {
                     throw RPCError(code: -32602, message: "Each point in 'points' requires finite numeric x and y.")
                 }
                 pts.append(FFPoint(x: x, y: y))
             }
-        } else if params.keys.contains("x1") || params.keys.contains("y1") || params.keys.contains("x2") || params.keys.contains("y2") {
+        } else if params.keys.contains("x1") || params.keys.contains("y1") || params.keys.contains("x2")
+            || params.keys.contains("y2")
+        {
             guard let x1 = try optionalDouble(params, "x1", allowNull: false),
-                  let y1 = try optionalDouble(params, "y1", allowNull: false),
-                  let x2 = try optionalDouble(params, "x2", allowNull: false),
-                  let y2 = try optionalDouble(params, "y2", allowNull: false) else {
+                let y1 = try optionalDouble(params, "y1", allowNull: false),
+                let x2 = try optionalDouble(params, "x2", allowNull: false),
+                let y2 = try optionalDouble(params, "y2", allowNull: false)
+            else {
                 throw RPCError(code: -32602, message: "Box/line annotations require finite numeric x1, y1, x2, y2.")
             }
             pts = [FFPoint(x: x1, y: y1), FFPoint(x: x2, y: y2)]
         } else if params.keys.contains("x") || params.keys.contains("y") {
             guard let x = try optionalDouble(params, "x", allowNull: false),
-                  let y = try optionalDouble(params, "y", allowNull: false) else {
+                let y = try optionalDouble(params, "y", allowNull: false)
+            else {
                 throw RPCError(code: -32602, message: "Point annotation requires finite numeric x and y.")
             }
             pts = [FFPoint(x: x, y: y)]
@@ -2943,7 +3430,8 @@ final class RPCServer {
         let text = try optionalString(params, "text")
         var style: LabelTextStyle? = nil
         if let s = try optionalString(params, "style") {
-            guard let parsed = LabelTextStyle.allCases.first(where: { $0.rawValue.lowercased() == s.lowercased() }) else {
+            guard let parsed = LabelTextStyle.allCases.first(where: { $0.rawValue.lowercased() == s.lowercased() })
+            else {
                 throw RPCError(code: -32602, message: "Invalid label text style '\(s)'.")
             }
             style = parsed
@@ -3044,7 +3532,9 @@ final class RPCServer {
         }
         if let lexMap = lexemes {
             guard let lex = lexMap[key] else {
-                throw RPCError(code: -32602, message: "Parameter '\(key)' numeric lexeme could not be verified as an exact canonical integer.")
+                throw RPCError(
+                    code: -32602,
+                    message: "Parameter '\(key)' numeric lexeme could not be verified as an exact canonical integer.")
             }
             guard JSONNumericLexemeInspector.isCanonicalSafeIntegerLexeme(lex) else {
                 throw RPCError(code: -32602, message: "Parameter '\(key)' must be an exact canonical integer.")
@@ -3061,7 +3551,8 @@ final class RPCServer {
         return exact
     }
 
-    private func optionalPID(_ params: [String: Any], _ key: String, lexemes: [String: String]? = nil) throws -> Int32? {
+    private func optionalPID(_ params: [String: Any], _ key: String, lexemes: [String: String]? = nil) throws -> Int32?
+    {
         guard let v = try optionalInt(params, key, lexemes: lexemes) else { return nil }
         guard v >= 1 && v <= Int(Int32.max) else {
             throw RPCError(code: -32602, message: "Parameter '\(key)' must be a valid positive PID (1...\(Int32.max)).")
@@ -3069,7 +3560,9 @@ final class RPCServer {
         return Int32(v)
     }
 
-    private func optionalUInt32(_ params: [String: Any], _ key: String, lexemes: [String: String]? = nil) throws -> UInt32? {
+    private func optionalUInt32(_ params: [String: Any], _ key: String, lexemes: [String: String]? = nil) throws
+        -> UInt32?
+    {
         guard let v = try optionalInt(params, key, lexemes: lexemes) else { return nil }
         guard v >= 0 && v <= Int(UInt32.max) else {
             throw RPCError(code: -32602, message: "Parameter '\(key)' must be a valid UInt32.")
@@ -3101,7 +3594,8 @@ final class RPCServer {
     private func makeResultJSON(id: Any?, result: Any) -> String {
         let dict: [String: Any] = ["jsonrpc": "2.0", "id": id ?? NSNull(), "result": result]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
-              let s = String(data: data, encoding: .utf8) else {
+            let s = String(data: data, encoding: .utf8)
+        else {
             return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Serialization error\"}}"
         }
         return s
@@ -3118,8 +3612,10 @@ final class RPCServer {
             "error": errObj
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
-              let s = String(data: data, encoding: .utf8) else {
-            return "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Error serialization failed\"}}"
+            let s = String(data: data, encoding: .utf8)
+        else {
+            return
+                "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Error serialization failed\"}}"
         }
         return s
     }

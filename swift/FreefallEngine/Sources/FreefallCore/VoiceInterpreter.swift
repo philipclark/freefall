@@ -285,7 +285,8 @@ public enum VoiceInterpreter {
         }
 
         // 3. Direct Typing / Dictation prefix (`type ...`, `dictate ...`, `write ...`)
-        if let typedPayload = extractRawPayload(from: cleaned, prefixes: ["type ", "dictate ", "write ", "enter text "]) {
+        if let typedPayload = extractRawPayload(from: cleaned, prefixes: ["type ", "dictate ", "write ", "enter text "])
+        {
             let cleanPayload = stripTrailingSentenceDotIfSingleCommand(typedPayload)
             let preview = cleanPayload.count > 40 ? String(cleanPayload.prefix(40)) + "…" : cleanPayload
             return VoiceIntent(
@@ -300,9 +301,9 @@ public enum VoiceInterpreter {
         }
 
         // 4. Overlay Commands (`clear annotations`, `clear screen`, `highlight here`)
-        if norm == "clear annotations" || norm == "clear screen" || norm == "clear overlay" ||
-           norm == "clear drawings" || norm == "clear highlights" || norm == "hide annotations" ||
-           norm == "clear annotation" {
+        if norm == "clear annotations" || norm == "clear screen" || norm == "clear overlay" || norm == "clear drawings"
+            || norm == "clear highlights" || norm == "hide annotations" || norm == "clear annotation"
+        {
             return VoiceIntent(
                 kind: .overlayClear,
                 tier: .desktopReflex,
@@ -312,8 +313,9 @@ public enum VoiceInterpreter {
                 recommendedEndpointMs: 220
             )
         }
-        if norm == "highlight here" || norm == "mark here" || norm == "circle here" ||
-           norm == "annotate here" || norm == "point here" || norm == "highlight cursor" {
+        if norm == "highlight here" || norm == "mark here" || norm == "circle here" || norm == "annotate here"
+            || norm == "point here" || norm == "highlight cursor"
+        {
             return VoiceIntent(
                 kind: .overlayHighlight,
                 tier: .desktopReflex,
@@ -519,12 +521,17 @@ public enum VoiceInterpreter {
         guard targetWords.count >= 1 && targetWords.count <= 3 else { return nil }
         if targetWords.contains(where: { multiClauseConnectors.contains($0) }) { return nil }
         // Exclude generic non-app nouns like "open the link", "open this file", "open a new window"
-        let nonAppStarts: Set<String> = ["the", "this", "that", "a", "an", "my", "it", "link", "file", "tab", "window", "menu", "document", "folder", "page"]
+        let nonAppStarts: Set<String> = [
+            "the", "this", "that", "a", "an", "my", "it", "link", "file", "tab", "window", "menu", "document", "folder",
+            "page"
+        ]
         if let first = targetWords.first, nonAppStarts.contains(first), appAliases[targetNorm] == nil {
             return nil
         }
 
-        let canonical = appAliases[targetNorm] ?? rawTarget.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
+        let canonical =
+            appAliases[targetNorm]
+            ?? rawTarget.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
         guard !canonical.isEmpty else { return nil }
         return VoiceIntent(
             kind: .appActivate,

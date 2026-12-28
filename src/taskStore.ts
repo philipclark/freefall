@@ -163,7 +163,10 @@ function canonicalizeSegment(raw: string, label: string, allowEmpty: boolean): s
   while (cStart < cEnd && (collapsed[cStart] === "/" || isAsciiOrUnicodeSpace(collapsed[cStart]))) {
     cStart += 1;
   }
-  while (cEnd > cStart && (isAsciiOrUnicodeSpace(collapsed[cEnd - 1]) || (!allowEmpty && collapsed[cEnd - 1] === "/"))) {
+  while (
+    cEnd > cStart &&
+    (isAsciiOrUnicodeSpace(collapsed[cEnd - 1]) || (!allowEmpty && collapsed[cEnd - 1] === "/"))
+  ) {
     cEnd -= 1;
   }
   const clean = collapsed.slice(cStart, cEnd);
@@ -383,7 +386,9 @@ export class TaskVFSStore {
         for (const r of renames) {
           const res = stmtRename.run(r.newPath, r.rowid);
           if (Number(res.changes) !== 1) {
-            throw new Error(`VFS schema migration failed: expected 1 updated row for rowid=${r.rowid}, got ${String(res.changes)}.`);
+            throw new Error(
+              `VFS schema migration failed: expected 1 updated row for rowid=${r.rowid}, got ${String(res.changes)}.`
+            );
           }
         }
       }
@@ -494,8 +499,17 @@ export class TaskVFSStore {
     }
     const effectiveLimit = Math.min(limit, MAX_TASK_LIST_LIMIT);
     const rows = (
-      state ? this.stmtListTasksByState.all(state, effectiveLimit, offset) : this.stmtListTasksAll.all(effectiveLimit, offset)
-    ) as Array<{ id: number; title: string; request: string; state: TaskState; created_at: number; updated_at: number }>;
+      state
+        ? this.stmtListTasksByState.all(state, effectiveLimit, offset)
+        : this.stmtListTasksAll.all(effectiveLimit, offset)
+    ) as Array<{
+      id: number;
+      title: string;
+      request: string;
+      state: TaskState;
+      created_at: number;
+      updated_at: number;
+    }>;
 
     // Enforce bounded response size even against legacy pre-existing databases with oversized rows (#2, P3-2)
     const out: TaskRecord[] = [];
@@ -550,9 +564,7 @@ export class TaskVFSStore {
   vfsList(prefix = ""): VFSFileEntry[] {
     const cleanPrefix = normalizePrefix(prefix);
     const rows = (
-      cleanPrefix.length > 0
-        ? this.stmtVfsListPrefix.all(cleanPrefix, cleanPrefix)
-        : this.stmtVfsListAll.all()
+      cleanPrefix.length > 0 ? this.stmtVfsListPrefix.all(cleanPrefix, cleanPrefix) : this.stmtVfsListAll.all()
     ) as Array<{
       path: string;
       task_id: number | null;
@@ -569,8 +581,14 @@ export class TaskVFSStore {
 
   private totalVfsBytesExcluding(excludePath?: string): number {
     const row = excludePath
-      ? (this.db.prepare("SELECT COALESCE(SUM(octet_length(CAST(content AS BLOB))), 0) AS total FROM vfs_files WHERE path != ?").get(excludePath) as { total: number })
-      : (this.db.prepare("SELECT COALESCE(SUM(octet_length(CAST(content AS BLOB))), 0) AS total FROM vfs_files").get() as { total: number });
+      ? (this.db
+          .prepare(
+            "SELECT COALESCE(SUM(octet_length(CAST(content AS BLOB))), 0) AS total FROM vfs_files WHERE path != ?"
+          )
+          .get(excludePath) as { total: number })
+      : (this.db
+          .prepare("SELECT COALESCE(SUM(octet_length(CAST(content AS BLOB))), 0) AS total FROM vfs_files")
+          .get() as { total: number });
     return row?.total ?? 0;
   }
 
@@ -587,14 +605,20 @@ export class TaskVFSStore {
       const otherBytes = this.totalVfsBytesExcluding(clean);
       if (otherBytes + bytes > MAX_VFS_TOTAL_BYTES) {
         this.stmtRollback.run();
-        throw new Error(`Total VFS storage (${otherBytes + bytes} bytes) would exceed maximum limit (${MAX_VFS_TOTAL_BYTES} bytes).`);
+        throw new Error(
+          `Total VFS storage (${otherBytes + bytes} bytes) would exceed maximum limit (${MAX_VFS_TOTAL_BYTES} bytes).`
+        );
       }
       const now = Date.now();
       this.stmtVfsWrite.run(clean, validTid, content, now);
       this.stmtCommit.run();
       return { path: clean, taskId: validTid, bytes, updatedAt: now };
     } catch (err) {
-      try { this.stmtRollback.run(); } catch { /* already rolled back */ }
+      try {
+        this.stmtRollback.run();
+      } catch {
+        /* already rolled back */
+      }
       throw err;
     }
   }
@@ -605,7 +629,9 @@ export class TaskVFSStore {
     const validTid = validateTaskId(taskId);
     const appendBytes = Buffer.byteLength(content, "utf8");
     if (appendBytes > MAX_VFS_FILE_BYTES) {
-      throw new Error(`VFS append size (${appendBytes} bytes) exceeds maximum file limit (${MAX_VFS_FILE_BYTES} bytes).`);
+      throw new Error(
+        `VFS append size (${appendBytes} bytes) exceeds maximum file limit (${MAX_VFS_FILE_BYTES} bytes).`
+      );
     }
     this.stmtBeginImmediate.run();
     try {
@@ -637,7 +663,11 @@ export class TaskVFSStore {
         updatedAt: row.updated_at
       };
     } catch (err) {
-      try { this.stmtRollback.run(); } catch { /* already rolled back */ }
+      try {
+        this.stmtRollback.run();
+      } catch {
+        /* already rolled back */
+      }
       throw err;
     }
   }
@@ -748,7 +778,9 @@ export class TaskVFSStore {
       const resultBytes = origBytes + count * (replBytes - targetBytes);
       if (resultBytes > MAX_VFS_FILE_BYTES) {
         this.stmtRollback.run();
-        throw new Error(`Patched VFS file '${clean}' (${resultBytes} bytes) would exceed maximum limit (${MAX_VFS_FILE_BYTES} bytes).`);
+        throw new Error(
+          `Patched VFS file '${clean}' (${resultBytes} bytes) would exceed maximum limit (${MAX_VFS_FILE_BYTES} bytes).`
+        );
       }
       const otherBytes = this.totalVfsBytesExcluding(clean);
       if (otherBytes + resultBytes > MAX_VFS_TOTAL_BYTES) {

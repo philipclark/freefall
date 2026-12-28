@@ -1,6 +1,6 @@
-import Foundation
 import AppKit
 import Darwin
+import Foundation
 
 /// Public host wrapper that owns the native Freefall engine runtime (`InputGuard`,
 /// `DrawingOverlayManager`, `DesktopInputEngine`, `AccessibilityEngine`, and `RPCServer`).
@@ -12,6 +12,7 @@ public final class FreefallEngineHost {
     private let overlayManager: DrawingOverlayManager
     private let inputEngine: DesktopInputEngine
     private let axEngine: AccessibilityEngine
+    public let voiceEngine: VoiceEngine
     private let server: RPCServer
     private let stateLock = NSLock()
     private var _isRunning = false
@@ -28,6 +29,12 @@ public final class FreefallEngineHost {
         let input = DesktopInputEngine(inputGuard: guardObj)
         input.overlayManager = overlay
         let ax = AccessibilityEngine()
+        let voice = VoiceEngine(
+            inputEngine: input,
+            overlayManager: overlay,
+            axEngine: ax,
+            inputGuard: guardObj
+        )
 
         ScreenCaptureEngine.onDisplayConfigChanged = { [weak guardObj] _ in
             guardObj?.cancelAllPendingConfirmations(
@@ -51,12 +58,14 @@ public final class FreefallEngineHost {
         let rpc = RPCServer(
             inputEngine: input,
             overlayManager: overlay,
-            axEngine: ax
+            axEngine: ax,
+            voiceEngine: voice
         )
         self.inputGuard = guardObj
         self.overlayManager = overlay
         self.inputEngine = input
         self.axEngine = ax
+        self.voiceEngine = voice
         self.server = rpc
 
         if let onExternalShutdown {
@@ -83,6 +92,7 @@ public final class FreefallEngineHost {
             _isRunning = false
             return was
         }
+        voiceEngine.stopForShutdown()
         server.stopUnixSocket()
         if shouldStop {
             inputEngine.quiesceAndReleaseAllForShutdown()
@@ -93,6 +103,7 @@ public final class FreefallEngineHost {
 
     public func quiesceAndReleaseAllForShutdown() {
         stateLock.withLock { _isRunning = false }
+        voiceEngine.stopForShutdown()
         server.stopUnixSocket()
         inputEngine.quiesceAndReleaseAllForShutdown()
     }

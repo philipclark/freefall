@@ -25,9 +25,12 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreGraphics"),
-                .linkedFramework("ScreenCaptureKit")
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("Speech")
             ]
         ),
         .executableTarget(
@@ -37,10 +40,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "FreefallApp",
-            dependencies: ["FreefallEngineRuntime"],
+            dependencies: ["FreefallCore", "FreefallEngineRuntime"],
             path: "Sources/FreefallApp",
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("CoreGraphics")

@@ -186,8 +186,18 @@ async function runBenchmarks(): Promise<void> {
     // -----------------------------------------------------------------------
     // M5: Verified Overlay Render (6 shapes + strict generation checks on BOTH draw & clear)
     // -----------------------------------------------------------------------
-    await client.call("overlay.draw", { kind: "box", id: "warm", x1: 10, y1: 10, x2: 100, y2: 100, color: "red", syncRender: true });
-    let prevGen = (await client.call<{ renderedGeneration: number }>("overlay.clear", { syncRender: true })).renderedGeneration;
+    await client.call("overlay.draw", {
+      kind: "box",
+      id: "warm",
+      x1: 10,
+      y1: 10,
+      x2: 100,
+      y2: 100,
+      color: "red",
+      syncRender: true
+    });
+    let prevGen = (await client.call<{ renderedGeneration: number }>("overlay.clear", { syncRender: true }))
+      .renderedGeneration;
 
     const expectedOverlayIds = ["o1", "o2", "o3", "o4", "o5", "o6"];
     const overlaySamples: number[] = [];
@@ -197,13 +207,26 @@ async function runBenchmarks(): Promise<void> {
         client.call("overlay.draw", { kind: "box", id: "o1", x1: 50, y1: 50, x2: 300, y2: 200, color: "red" }),
         client.call("overlay.draw", { kind: "circle", id: "o2", x: 400, y: 300, radius: 45, color: "blue" }),
         client.call("overlay.draw", { kind: "arrow", id: "o3", x1: 100, y1: 100, x2: 380, y2: 280, color: "yellow" }),
-        client.call("overlay.draw", { kind: "platter", id: "o4", x1: 40, y1: 220, x2: 360, y2: 340, tint: "#111418CC" }),
+        client.call("overlay.draw", {
+          kind: "platter",
+          id: "o4",
+          x1: 40,
+          y1: 220,
+          x2: 360,
+          y2: 340,
+          tint: "#111418CC"
+        }),
         client.call("overlay.draw", { kind: "label", id: "o5", x: 60, y: 240, text: `Callout ${i}`, color: "white" })
       ]);
       const drawn = await client.call<{ renderedGeneration: number }>("overlay.draw", {
         kind: "ink",
         id: "o6",
-        points: [{ x: 500, y: 100 }, { x: 540, y: 120 }, { x: 590, y: 105 }, { x: 630, y: 140 }],
+        points: [
+          { x: 500, y: 100 },
+          { x: 540, y: 120 },
+          { x: 590, y: 105 },
+          { x: 630, y: 140 }
+        ],
         color: "green",
         syncRender: true
       });
@@ -217,7 +240,9 @@ async function runBenchmarks(): Promise<void> {
       }
       const cleared = await client.call<{ renderedGeneration: number }>("overlay.clear", { syncRender: true });
       if (cleared.renderedGeneration <= drawn.renderedGeneration) {
-        throw new Error(`M5 clear did not advance render generation: ${cleared.renderedGeneration} <= ${drawn.renderedGeneration}`);
+        throw new Error(
+          `M5 clear did not advance render generation: ${cleared.renderedGeneration} <= ${drawn.renderedGeneration}`
+        );
       }
       prevGen = cleared.renderedGeneration;
       overlaySamples.push(performance.now() - t0);
@@ -302,10 +327,12 @@ async function runBenchmarks(): Promise<void> {
         color: "red",
         syncRender: true
       });
-      const m6bWarm = await client.call<{ frameSequence: number; base64Data?: string }>(
-        "screen.capture",
-        { maxWidth: 1440, format: "jpeg", quality: 0.8, excludeOverlay: false }
-      );
+      const m6bWarm = await client.call<{ frameSequence: number; base64Data?: string }>("screen.capture", {
+        maxWidth: 1440,
+        format: "jpeg",
+        quality: 0.8,
+        excludeOverlay: false
+      });
       assertValidJpeg(m6bWarm.base64Data);
 
       const freshSamples: number[] = [];
@@ -406,8 +433,9 @@ async function runBenchmarks(): Promise<void> {
     mcpProc.stdout.setEncoding("utf8");
     mcpProc.stdout.on("data", (chunk: string) => {
       mcpBuf += chunk;
-      let idx: number;
-      while ((idx = mcpBuf.indexOf("\n")) !== -1) {
+      for (;;) {
+        const idx = mcpBuf.indexOf("\n");
+        if (idx === -1) break;
         const line = mcpBuf.slice(0, idx).trim();
         mcpBuf = mcpBuf.slice(idx + 1);
         if (!line) continue;
@@ -421,7 +449,11 @@ async function runBenchmarks(): Promise<void> {
         }
       }
     });
-    const sendMcp = (id: number, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> =>
+    const sendMcp = (
+      id: number,
+      method: string,
+      params: Record<string, unknown> = {}
+    ): Promise<Record<string, unknown>> =>
       new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingById.delete(id);
@@ -477,8 +509,14 @@ async function runBenchmarks(): Promise<void> {
     } finally {
       mcpProc.stdin.end();
       await new Promise<void>((r) => {
-        const t = setTimeout(() => { mcpProc.kill("SIGKILL"); r(); }, 1500);
-        mcpProc.once("close", () => { clearTimeout(t); r(); });
+        const t = setTimeout(() => {
+          mcpProc.kill("SIGKILL");
+          r();
+        }, 1500);
+        mcpProc.once("close", () => {
+          clearTimeout(t);
+          r();
+        });
       });
     }
 

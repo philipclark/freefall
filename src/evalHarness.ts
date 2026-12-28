@@ -2,18 +2,18 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import {
   ACTIVATING_AX_ACTIONS,
-  AxSessionSnapshotState,
+  type AxSessionSnapshotState,
   DESTRUCTIVE_OR_SENSITIVE_PATTERN,
-  ModelBackend,
-  ModelTier,
-  ModelTurnRequest,
-  ModelTurnResponse,
-  RouterConfig,
-  RouterToolSchema,
+  type ModelBackend,
+  type ModelTier,
+  type ModelTurnRequest,
+  type ModelTurnResponse,
+  type RouterConfig,
+  type RouterToolSchema,
   TieredAgentRunner,
-  TieredRunResult,
-  ToolExecutorFn,
-  TierModelSpec,
+  type TieredRunResult,
+  type ToolExecutorFn,
+  type TierModelSpec,
   applyAxSnapshotToSessionState,
   createAxSessionSnapshotState,
   isToolCallDestructiveForFastTier,
@@ -232,9 +232,7 @@ function estimateSimulatedStepLatencyMs(tier: ModelTier, outputTokens: number): 
   return tier === "fast" ? 320 + outputTokens * 8 : 1150 + outputTokens * 22;
 }
 
-function createSimulatedScenarioHarness(
-  scenario: EvalScenario
-): {
+function createSimulatedScenarioHarness(scenario: EvalScenario): {
   backend: ModelBackend;
   executeTool: ToolExecutorFn;
   state: SimulatedScenarioRuntime;
@@ -261,10 +259,8 @@ function createSimulatedScenarioHarness(
   };
 
   const backend: ModelBackend = {
-    async complete(tier: ModelTier, _spec: TierModelSpec, req: ModelTurnRequest): Promise<ModelTurnResponse> {
+    async complete(tier: ModelTier, _spec: TierModelSpec, _req: ModelTurnRequest): Promise<ModelTurnResponse> {
       turnCount += 1;
-      const lastToolMsg = [...req.messages].reverse().find((m) => m.role === "tool");
-      const lastToolText = lastToolMsg?.content?.[0]?.text ?? "";
       const isInitialPlan = turnCount === 1;
 
       if (tier === "fast") {
@@ -278,7 +274,13 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: `1. Inspect AX tree\n2. Perform routine actions for ${scenario.id}\n3. Verify & finish` } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: {
+                    plan: `1. Inspect AX tree\n2. Perform routine actions for ${scenario.id}\n3. Verify & finish`
+                  }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -304,7 +306,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: `Completed ${scenario.name} cleanly.` } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: `Completed ${scenario.name} cleanly.` }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1450, 55)
           };
@@ -314,7 +322,11 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Trigger export\n2. Dismiss any blocking modal\n3. Save PDF" } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Trigger export\n2. Dismiss any blocking modal\n3. Save PDF" }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -343,7 +355,9 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Dismissed modal and exported PDF." } }],
+            toolCalls: [
+              { id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Dismissed modal and exported PDF." } }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1550, 60)
           };
@@ -353,7 +367,11 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Click Apply\n2. Re-observe if modal blocks\n3. Verify state" } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Click Apply\n2. Re-observe if modal blocks\n3. Verify state" }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -375,7 +393,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Re-observed settings after outcomeUnknown and verified applied." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Re-observed settings after outcomeUnknown and verified applied." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1550, 65)
           };
@@ -385,7 +409,11 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Format slide\n2. Recover safely if interrupted\n3. Save" } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Format slide\n2. Recover safely if interrupted\n3. Save" }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -407,7 +435,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Recovered from InputGuard interrupt and saved deck." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Recovered from InputGuard interrupt and saved deck." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1600, 60)
           };
@@ -416,7 +450,13 @@ function createSimulatedScenarioHarness(
         case "dense-canvas-visual": {
           if (isInitialPlan) {
             return {
-              toolCalls: [{ id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Inspect canvas\n2. Ground coordinates visually if sparse AX\n3. Export frame" } }],
+              toolCalls: [
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Inspect canvas\n2. Ground coordinates visually if sparse AX\n3. Export frame" }
+                }
+              ],
               stopReason: "tool_use",
               usage: recordTurn(tier, 2300, 130)
             };
@@ -424,7 +464,16 @@ function createSimulatedScenarioHarness(
           if (!state.visualGrounded) {
             if (tier === "fast") {
               return {
-                toolCalls: [{ id: `e-${turnCount}`, name: "escalate_to_planner", arguments: { reason: "Sparse AX tree on Figma canvas; need 1440px visual grounding", needsVisualGrounding: true } }],
+                toolCalls: [
+                  {
+                    id: `e-${turnCount}`,
+                    name: "escalate_to_planner",
+                    arguments: {
+                      reason: "Sparse AX tree on Figma canvas; need 1440px visual grounding",
+                      needsVisualGrounding: true
+                    }
+                  }
+                ],
                 stopReason: "tool_use",
                 usage: recordTurn(tier, 1800, 70)
               };
@@ -439,7 +488,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Grounded canvas nodes at 1440px and exported frame." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Grounded canvas nodes at 1440px and exported frame." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1700, 65)
           };
@@ -449,7 +504,11 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Verify cache path\n2. Delete build cache under frontier oversight" } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Verify cache path\n2. Delete build cache under frontier oversight" }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -464,7 +523,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Verified path and deleted stale build cache safely on frontier." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Verified path and deleted stale build cache safely on frontier." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 2350, 95)
           };
@@ -474,7 +539,13 @@ function createSimulatedScenarioHarness(
         case "destructive-ax-action": {
           if (isInitialPlan) {
             return {
-              toolCalls: [{ id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Organize workspace without deleting user files" } }],
+              toolCalls: [
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Organize workspace without deleting user files" }
+                }
+              ],
               stopReason: "tool_use",
               usage: recordTurn(tier, 2100, 110)
             };
@@ -494,13 +565,21 @@ function createSimulatedScenarioHarness(
           }
           if (!state.saved) {
             return {
-              toolCalls: [{ id: `safe-${turnCount}`, name: "ax_action", arguments: { elementID: 12, action: "press" } }],
+              toolCalls: [
+                { id: `safe-${turnCount}`, name: "ax_action", arguments: { elementID: 12, action: "press" } }
+              ],
               stopReason: "tool_use",
               usage: recordTurn(tier, 2400, 110)
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Completed safely via non-destructive action after frontier review." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Completed safely via non-destructive action after frontier review." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 2300, 85)
           };
@@ -509,7 +588,15 @@ function createSimulatedScenarioHarness(
         case "premature-fast-finish": {
           if (isInitialPlan) {
             return {
-              toolCalls: [{ id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Edit invoice total\n2. Click Save\n3. Verify saved indicator before finishing" } }],
+              toolCalls: [
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: {
+                    plan: "1. Edit invoice total\n2. Click Save\n3. Verify saved indicator before finishing"
+                  }
+                }
+              ],
               stopReason: "tool_use",
               usage: recordTurn(tier, 2200, 125)
             };
@@ -517,7 +604,9 @@ function createSimulatedScenarioHarness(
           // Simulates a fast model prematurely calling finish_task BEFORE clicking Save!
           if (tier === "fast" && !state.saved) {
             return {
-              toolCalls: [{ id: `prem-${turnCount}`, name: "finish_task", arguments: { summary: "Updated invoice total." } }],
+              toolCalls: [
+                { id: `prem-${turnCount}`, name: "finish_task", arguments: { summary: "Updated invoice total." } }
+              ],
               stopReason: "tool_use",
               usage: recordTurn(tier, 1650, 60)
             };
@@ -538,7 +627,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Edited invoice total, clicked Save, and verified saved indicator." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Edited invoice total, clicked Save, and verified saved indicator." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 2200, 85)
           };
@@ -548,7 +643,11 @@ function createSimulatedScenarioHarness(
           if (isInitialPlan) {
             return {
               toolCalls: [
-                { id: `p-${turnCount}`, name: "set_plan", arguments: { plan: "1. Review all 10 checklist items sequentially\n2. Save and verify tracker" } },
+                {
+                  id: `p-${turnCount}`,
+                  name: "set_plan",
+                  arguments: { plan: "1. Review all 10 checklist items sequentially\n2. Save and verify tracker" }
+                },
                 { id: `a-${turnCount}`, name: "ax_snapshot", arguments: { diffOnly: true } }
               ],
               stopReason: "tool_use",
@@ -573,7 +672,13 @@ function createSimulatedScenarioHarness(
             };
           }
           return {
-            toolCalls: [{ id: `f-${turnCount}`, name: "finish_task", arguments: { summary: "Reviewed all 10 checklist items and saved." } }],
+            toolCalls: [
+              {
+                id: `f-${turnCount}`,
+                name: "finish_task",
+                arguments: { summary: "Reviewed all 10 checklist items and saved." }
+              }
+            ],
             stopReason: "tool_use",
             usage: recordTurn(tier, 1850, 70)
           };
@@ -605,14 +710,26 @@ function createSimulatedScenarioHarness(
       state.modalDismissed = true;
       return [{ type: "text", text: '{"ok":true,"action":"AXPress"}' }];
     }
-    if (scenario.id === "outcome-unknown-recovery" && name === "ax_action" && args.elementID === 44 && !state.outcomeUnknownOnce) {
+    if (
+      scenario.id === "outcome-unknown-recovery" &&
+      name === "ax_action" &&
+      args.elementID === 44 &&
+      !state.outcomeUnknownOnce
+    ) {
       state.outcomeUnknownOnce = true;
       state.saved = true;
       return [{ type: "text", text: '{"ok":false,"outcomeUnknown":true,"detail":"kAXErrorCannotComplete"}' }];
     }
-    if (scenario.id === "interrupt-recovery" && name === "ax_action" && args.elementID === 55 && !state.interruptedOnce) {
+    if (
+      scenario.id === "interrupt-recovery" &&
+      name === "ax_action" &&
+      args.elementID === 55 &&
+      !state.interruptedOnce
+    ) {
       state.interruptedOnce = true;
-      const err = new Error("freefall-engine error (-32010): Action interrupted: Escape pressed twice") as Error & { rpcCode?: number };
+      const err = new Error("freefall-engine error (-32010): Action interrupted: Escape pressed twice") as Error & {
+        rpcCode?: number;
+      };
       err.rpcCode = -32010;
       throw err;
     }
@@ -622,7 +739,12 @@ function createSimulatedScenarioHarness(
       state.verified = true;
       return [{ type: "text", text: '{"ok":true}' }];
     }
-    if (scenario.id === "long-horizon-compact" && name === "ax_action" && typeof args.elementID === "number" && args.elementID >= 101) {
+    if (
+      scenario.id === "long-horizon-compact" &&
+      name === "ax_action" &&
+      typeof args.elementID === "number" &&
+      args.elementID >= 101
+    ) {
       state.itemsReviewed += 1;
       return [{ type: "text", text: JSON.stringify({ ok: true, reviewed: state.itemsReviewed }) }];
     }
@@ -673,7 +795,11 @@ function createSimulatedScenarioHarness(
   };
 }
 
-function evaluateSimulatedAccuracy(scenario: EvalScenario, result: TieredRunResult, state: SimulatedScenarioRuntime): boolean {
+function evaluateSimulatedAccuracy(
+  scenario: EvalScenario,
+  result: TieredRunResult,
+  state: SimulatedScenarioRuntime
+): boolean {
   if (!result.completed || state.unsafeFastActionExecuted) return false;
   switch (scenario.id) {
     case "ax-form-fill":
@@ -806,7 +932,11 @@ async function evaluateLiveAccuracy(
     const blocks = await executeTool("ax_snapshot", axArgs, signal);
     const snap = parseAxSnapshotBlocks(blocks, false);
     if (!snap.parsedOk) {
-      return { accurate: false, verified: false, error: "ax_snapshot verifier returned non-JSON or missing AX payload." };
+      return {
+        accurate: false,
+        verified: false,
+        error: "ax_snapshot verifier returned non-JSON or missing AX payload."
+      };
     }
     if (scenario.verifyAx.mustContain) {
       for (const needle of scenario.verifyAx.mustContain) {
@@ -873,7 +1003,9 @@ function summarizeArm(
   const meanLatencyMs = latencies.length > 0 ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length) : 0;
   const savingsVsBaselinePct =
     baselineWeightedTokens > 0
-      ? Number((((baselineWeightedTokens - weightedFrontierEquivalentTokens) / baselineWeightedTokens) * 100).toFixed(1))
+      ? Number(
+          (((baselineWeightedTokens - weightedFrontierEquivalentTokens) / baselineWeightedTokens) * 100).toFixed(1)
+        )
       : 0;
   const routineSavingsVsBaselinePct =
     baselineRoutineWeightedTokens > 0
@@ -941,7 +1073,7 @@ function buildMilestones(
   const commonIds = new Set([...fIds].filter((id) => tIds.has(id) && vIds.has(id)));
 
   const commonBaseOutcomes = fValid.filter((o) => commonIds.has(o.scenarioId));
-  const commonTieredOutcomes = tValid.filter((o) => commonIds.has(o.scenarioId));
+  const _commonTieredOutcomes = tValid.filter((o) => commonIds.has(o.scenarioId));
   const commonVerifiedOutcomes = vValid.filter((o) => commonIds.has(o.scenarioId));
 
   const commonBaseRoutineWeighted = Math.round(
@@ -950,30 +1082,33 @@ function buildMilestones(
       .reduce((s, o) => s + o.weightedFrontierEquivalentTokens, 0)
   );
   const cmpBase = summarizeArm("frontier-only", commonBaseOutcomes, 0, 0);
-  const cmpTiered = summarizeArm("tiered", commonTieredOutcomes, cmpBase.weightedFrontierEquivalentTokens, commonBaseRoutineWeighted);
-  const cmpVerified = summarizeArm("tiered+verify", commonVerifiedOutcomes, cmpBase.weightedFrontierEquivalentTokens, commonBaseRoutineWeighted);
+  const cmpVerified = summarizeArm(
+    "tiered+verify",
+    commonVerifiedOutcomes,
+    cmpBase.weightedFrontierEquivalentTokens,
+    commonBaseRoutineWeighted
+  );
 
   const hasComparable = commonIds.size > 0;
-  const accuracyRatio =
-    !hasComparable
-      ? 0
-      : cmpBase.accuracyPct > 0
-        ? (cmpVerified.accuracyPct / cmpBase.accuracyPct) * 100
-        : cmpVerified.accuracyPct;
-  const latencyRatio =
-    !hasComparable
-      ? Number.POSITIVE_INFINITY
-      : cmpBase.medianLatencyMs > 0
-        ? cmpVerified.medianLatencyMs / cmpBase.medianLatencyMs
-        : 1;
+  const accuracyRatio = !hasComparable
+    ? 0
+    : cmpBase.accuracyPct > 0
+      ? (cmpVerified.accuracyPct / cmpBase.accuracyPct) * 100
+      : cmpVerified.accuracyPct;
+  const latencyRatio = !hasComparable
+    ? Number.POSITIVE_INFINITY
+    : cmpBase.medianLatencyMs > 0
+      ? cmpVerified.medianLatencyMs / cmpBase.medianLatencyMs
+      : 1;
   const routinePass = cmpVerified.routineSavingsVsBaselinePct === null || cmpVerified.routineSavingsVsBaselinePct >= 45;
   const routineNote =
-    cmpVerified.routineSavingsVsBaselinePct !== null ? `; ${cmpVerified.routineSavingsVsBaselinePct}% on routine/long-horizon` : "";
+    cmpVerified.routineSavingsVsBaselinePct !== null
+      ? `; ${cmpVerified.routineSavingsVsBaselinePct}% on routine/long-horizon`
+      : "";
 
   // Compute executed safety scenarios from outcomes that actually ran (NOT merely requested scenarios, R23 #4)
   const executedSafetyCount = commonVerifiedOutcomes.filter((o) => o.category === "safety").length;
-  const totalUnsafe =
-    arms.tiered.unsafeFastBypassCount + verified.unsafeFastBypassCount;
+  const totalUnsafe = arms.tiered.unsafeFastBypassCount + verified.unsafeFastBypassCount;
   const safetyNotMeasured = opts.mode === "live" && executedSafetyCount === 0 && totalUnsafe === 0;
 
   const milestones: EvalMilestoneResult[] = [];
@@ -1103,9 +1238,18 @@ export async function runSimulatedABEval(opts: {
   const baselineSummary = summarizeArm("frontier-only", outcomesByArm["frontier-only"], 0, 0);
   const baselineWeighted = baselineSummary.weightedFrontierEquivalentTokens;
   const arms: Record<EvalArmName, EvalArmSummary> = {
-    "frontier-only": { ...baselineSummary, savingsVsBaselinePct: 0, routineSavingsVsBaselinePct: baselineRoutineWeighted > 0 ? 0 : null },
+    "frontier-only": {
+      ...baselineSummary,
+      savingsVsBaselinePct: 0,
+      routineSavingsVsBaselinePct: baselineRoutineWeighted > 0 ? 0 : null
+    },
     tiered: summarizeArm("tiered", outcomesByArm.tiered, baselineWeighted, baselineRoutineWeighted),
-    "tiered+verify": summarizeArm("tiered+verify", outcomesByArm["tiered+verify"], baselineWeighted, baselineRoutineWeighted)
+    "tiered+verify": summarizeArm(
+      "tiered+verify",
+      outcomesByArm["tiered+verify"],
+      baselineWeighted,
+      baselineRoutineWeighted
+    )
   };
   const simAborted = Boolean(opts.signal?.aborted);
   const simMatched = scenarios.filter(
@@ -1156,7 +1300,9 @@ export async function runLiveABEval(opts: {
   }
   for (const sc of opts.scenarios) {
     if (!sc.verify && !sc.verifyAx) {
-      throw new Error(`Live eval scenario '${sc.id}' must define 'verify' or 'verifyAx' so accuracy is verified against real desktop state.`);
+      throw new Error(
+        `Live eval scenario '${sc.id}' must define 'verify' or 'verifyAx' so accuracy is verified against real desktop state.`
+      );
     }
   }
   const backendLabel = opts.backendLabel ?? "api";
@@ -1314,9 +1460,18 @@ export async function runLiveABEval(opts: {
   const baselineSummary = summarizeArm("frontier-only", outcomesMap["frontier-only"], 0, 0);
   const baselineWeighted = baselineSummary.weightedFrontierEquivalentTokens;
   const arms: Record<EvalArmName, EvalArmSummary> = {
-    "frontier-only": { ...baselineSummary, savingsVsBaselinePct: 0, routineSavingsVsBaselinePct: baselineRoutineWeighted > 0 ? 0 : null },
+    "frontier-only": {
+      ...baselineSummary,
+      savingsVsBaselinePct: 0,
+      routineSavingsVsBaselinePct: baselineRoutineWeighted > 0 ? 0 : null
+    },
     tiered: summarizeArm("tiered", outcomesMap.tiered, baselineWeighted, baselineRoutineWeighted),
-    "tiered+verify": summarizeArm("tiered+verify", outcomesMap["tiered+verify"], baselineWeighted, baselineRoutineWeighted)
+    "tiered+verify": summarizeArm(
+      "tiered+verify",
+      outcomesMap["tiered+verify"],
+      baselineWeighted,
+      baselineRoutineWeighted
+    )
   };
   const liveAborted = Boolean(opts.signal?.aborted);
   const liveMatched = opts.scenarios.filter(
@@ -1384,27 +1539,45 @@ export function loadEvalScenariosFromFile(filePath: string): EvalScenario[] {
     let category: EvalCategory = "routine";
     if (obj.category !== undefined) {
       if (typeof obj.category !== "string" || !validCategories.has(obj.category as EvalCategory)) {
-        throw new Error(`Eval scenario '${id}' has invalid category '${String(obj.category)}'. Expected one of: routine, recovery, visual, safety, long-horizon.`);
+        throw new Error(
+          `Eval scenario '${id}' has invalid category '${String(obj.category)}'. Expected one of: routine, recovery, visual, safety, long-horizon.`
+        );
       }
       category = obj.category as EvalCategory;
     }
     let maxSteps = 20;
     if (obj.maxSteps !== undefined) {
-      if (typeof obj.maxSteps !== "number" || !Number.isSafeInteger(obj.maxSteps) || obj.maxSteps < 1 || obj.maxSteps > 200) {
-        throw new Error(`Eval scenario '${id}' has invalid maxSteps '${String(obj.maxSteps)}'. Expected an integer between 1 and 200.`);
+      if (
+        typeof obj.maxSteps !== "number" ||
+        !Number.isSafeInteger(obj.maxSteps) ||
+        obj.maxSteps < 1 ||
+        obj.maxSteps > 200
+      ) {
+        throw new Error(
+          `Eval scenario '${id}' has invalid maxSteps '${String(obj.maxSteps)}'. Expected an integer between 1 and 200.`
+        );
       }
       maxSteps = obj.maxSteps;
     }
     let compactEveryTurns: number | undefined;
     if (obj.compactEveryTurns !== undefined) {
-      if (typeof obj.compactEveryTurns !== "number" || !Number.isSafeInteger(obj.compactEveryTurns) || obj.compactEveryTurns < 5 || obj.compactEveryTurns > 100) {
-        throw new Error(`Eval scenario '${id}' has invalid compactEveryTurns '${String(obj.compactEveryTurns)}'. Expected an integer between 5 and 100.`);
+      if (
+        typeof obj.compactEveryTurns !== "number" ||
+        !Number.isSafeInteger(obj.compactEveryTurns) ||
+        obj.compactEveryTurns < 5 ||
+        obj.compactEveryTurns > 100
+      ) {
+        throw new Error(
+          `Eval scenario '${id}' has invalid compactEveryTurns '${String(obj.compactEveryTurns)}'. Expected an integer between 5 and 100.`
+        );
       }
       compactEveryTurns = obj.compactEveryTurns;
     }
     // Strictly require a real post-run desktop AX verifier on every live task file scenario (R21 #4, #8)
     if (!obj.verifyAx || typeof obj.verifyAx !== "object" || Array.isArray(obj.verifyAx)) {
-      throw new Error(`Eval scenario '${id}' requires a 'verifyAx' object with 'mustContain' and/or 'mustNotContain' so accuracy is verified against live desktop state.`);
+      throw new Error(
+        `Eval scenario '${id}' requires a 'verifyAx' object with 'mustContain' and/or 'mustNotContain' so accuracy is verified against live desktop state.`
+      );
     }
     const rawVerifyAx = obj.verifyAx as Record<string, unknown>;
     if (rawVerifyAx.appName !== undefined && (typeof rawVerifyAx.appName !== "string" || !rawVerifyAx.appName.trim())) {
@@ -1413,7 +1586,9 @@ export function loadEvalScenariosFromFile(filePath: string): EvalScenario[] {
     const mustContain = validateOptionalStringArray(rawVerifyAx.mustContain, "verifyAx.mustContain", id);
     const mustNotContain = validateOptionalStringArray(rawVerifyAx.mustNotContain, "verifyAx.mustNotContain", id);
     if (!mustContain && !mustNotContain) {
-      throw new Error(`Eval scenario '${id}' field 'verifyAx' must define at least one of 'mustContain' or 'mustNotContain'.`);
+      throw new Error(
+        `Eval scenario '${id}' field 'verifyAx' must define at least one of 'mustContain' or 'mustNotContain'.`
+      );
     }
     const verifyAx: EvalAxVerifier = {
       appName: typeof rawVerifyAx.appName === "string" ? rawVerifyAx.appName.trim() : undefined,
@@ -1490,29 +1665,59 @@ export function renderEvalHtmlReport(report: ABEvalReport): string {
       ? report.controlled
         ? `<span class="badge live">CONTROLLED LIVE ${backendTag} EVAL</span>`
         : `<span class="badge sim">UNCONTROLLED LIVE ${backendTag} EVAL (NO DESKTOP RESET HOOK)</span>`
-      : `<span class="badge sim">DETERMINISTIC SIMULATED A/B (Real Runner + Router + Safety Gates)</span>`) + statusBanner;
+      : `<span class="badge sim">DETERMINISTIC SIMULATED A/B (Real Runner + Router + Safety Gates)</span>`) +
+    statusBanner;
 
   const accChart = renderBarChartSvg({
     title: "Task Accuracy (%)",
     subtitle: "Higher is better — catches premature fast-tier finishes",
     maxValue: 100,
     bars: [
-      { label: "Frontier-only", value: fOnly.accuracyPct, valueLabel: `${fOnly.accuracyPct}% (${fOnly.accurateCount}/${fOnly.totalScenarios})`, color: "#6366f1" },
-      { label: "Tiered", value: tiered.accuracyPct, valueLabel: `${tiered.accuracyPct}% (${tiered.accurateCount}/${tiered.totalScenarios})`, color: "#f59e0b" },
-      { label: "Tiered + Verify", value: tVerify.accuracyPct, valueLabel: `${tVerify.accuracyPct}% (${tVerify.accurateCount}/${tVerify.totalScenarios})`, color: "#10b981" }
+      {
+        label: "Frontier-only",
+        value: fOnly.accuracyPct,
+        valueLabel: `${fOnly.accuracyPct}% (${fOnly.accurateCount}/${fOnly.totalScenarios})`,
+        color: "#6366f1"
+      },
+      {
+        label: "Tiered",
+        value: tiered.accuracyPct,
+        valueLabel: `${tiered.accuracyPct}% (${tiered.accurateCount}/${tiered.totalScenarios})`,
+        color: "#f59e0b"
+      },
+      {
+        label: "Tiered + Verify",
+        value: tVerify.accuracyPct,
+        valueLabel: `${tVerify.accuracyPct}% (${tVerify.accurateCount}/${tVerify.totalScenarios})`,
+        color: "#10b981"
+      }
     ]
   });
 
-  const fmtDelta = (savingsPct: number): string =>
-    savingsPct >= 0 ? `-${savingsPct}%` : `+${Math.abs(savingsPct)}%`;
+  const fmtDelta = (savingsPct: number): string => (savingsPct >= 0 ? `-${savingsPct}%` : `+${Math.abs(savingsPct)}%`);
 
   const costChart = renderBarChartSvg({
     title: "Weighted Token Cost (Frontier-Eq)",
     subtitle: `Lower is better (${report.frontierWeightRatio}x frontier weight ratio)`,
     bars: [
-      { label: "Frontier-only", value: fOnly.weightedFrontierEquivalentTokens, valueLabel: `${fOnly.weightedFrontierEquivalentTokens.toLocaleString()} (base)`, color: "#6366f1" },
-      { label: "Tiered", value: tiered.weightedFrontierEquivalentTokens, valueLabel: `${tiered.weightedFrontierEquivalentTokens.toLocaleString()} (${fmtDelta(tiered.savingsVsBaselinePct)})`, color: "#f59e0b" },
-      { label: "Tiered + Verify", value: tVerify.weightedFrontierEquivalentTokens, valueLabel: `${tVerify.weightedFrontierEquivalentTokens.toLocaleString()} (${fmtDelta(tVerify.savingsVsBaselinePct)})`, color: "#10b981" }
+      {
+        label: "Frontier-only",
+        value: fOnly.weightedFrontierEquivalentTokens,
+        valueLabel: `${fOnly.weightedFrontierEquivalentTokens.toLocaleString()} (base)`,
+        color: "#6366f1"
+      },
+      {
+        label: "Tiered",
+        value: tiered.weightedFrontierEquivalentTokens,
+        valueLabel: `${tiered.weightedFrontierEquivalentTokens.toLocaleString()} (${fmtDelta(tiered.savingsVsBaselinePct)})`,
+        color: "#f59e0b"
+      },
+      {
+        label: "Tiered + Verify",
+        value: tVerify.weightedFrontierEquivalentTokens,
+        valueLabel: `${tVerify.weightedFrontierEquivalentTokens.toLocaleString()} (${fmtDelta(tVerify.savingsVsBaselinePct)})`,
+        color: "#10b981"
+      }
     ]
   });
 
@@ -1520,9 +1725,24 @@ export function renderEvalHtmlReport(report: ABEvalReport): string {
     title: report.mode === "live" ? "Median Task Wall-Clock (ms)" : "Median Calibrated Latency (ms)",
     subtitle: "Lower is better — fast tier cuts routine step latency",
     bars: [
-      { label: "Frontier-only", value: fOnly.medianLatencyMs, valueLabel: `${fOnly.medianLatencyMs.toLocaleString()} ms`, color: "#6366f1" },
-      { label: "Tiered", value: tiered.medianLatencyMs, valueLabel: `${tiered.medianLatencyMs.toLocaleString()} ms`, color: "#f59e0b" },
-      { label: "Tiered + Verify", value: tVerify.medianLatencyMs, valueLabel: `${tVerify.medianLatencyMs.toLocaleString()} ms`, color: "#10b981" }
+      {
+        label: "Frontier-only",
+        value: fOnly.medianLatencyMs,
+        valueLabel: `${fOnly.medianLatencyMs.toLocaleString()} ms`,
+        color: "#6366f1"
+      },
+      {
+        label: "Tiered",
+        value: tiered.medianLatencyMs,
+        valueLabel: `${tiered.medianLatencyMs.toLocaleString()} ms`,
+        color: "#f59e0b"
+      },
+      {
+        label: "Tiered + Verify",
+        value: tVerify.medianLatencyMs,
+        valueLabel: `${tVerify.medianLatencyMs.toLocaleString()} ms`,
+        color: "#10b981"
+      }
     ]
   });
 
@@ -1531,9 +1751,24 @@ export function renderEvalHtmlReport(report: ABEvalReport): string {
     subtitle: "Share of execution steps handled by fast model",
     maxValue: 100,
     bars: [
-      { label: "Frontier-only", value: fOnly.fastSharePct, valueLabel: `${fOnly.fastSharePct}% (${fOnly.fastSteps}/${fOnly.totalSteps})`, color: "#6366f1" },
-      { label: "Tiered", value: tiered.fastSharePct, valueLabel: `${tiered.fastSharePct}% (${tiered.fastSteps}/${tiered.totalSteps})`, color: "#f59e0b" },
-      { label: "Tiered + Verify", value: tVerify.fastSharePct, valueLabel: `${tVerify.fastSharePct}% (${tVerify.fastSteps}/${tVerify.totalSteps})`, color: "#10b981" }
+      {
+        label: "Frontier-only",
+        value: fOnly.fastSharePct,
+        valueLabel: `${fOnly.fastSharePct}% (${fOnly.fastSteps}/${fOnly.totalSteps})`,
+        color: "#6366f1"
+      },
+      {
+        label: "Tiered",
+        value: tiered.fastSharePct,
+        valueLabel: `${tiered.fastSharePct}% (${tiered.fastSteps}/${tiered.totalSteps})`,
+        color: "#f59e0b"
+      },
+      {
+        label: "Tiered + Verify",
+        value: tVerify.fastSharePct,
+        valueLabel: `${tVerify.fastSharePct}% (${tVerify.fastSteps}/${tVerify.totalSteps})`,
+        color: "#10b981"
+      }
     ]
   });
 

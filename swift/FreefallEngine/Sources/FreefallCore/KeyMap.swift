@@ -201,7 +201,9 @@ public enum KeyMap {
     public static func parseChord(_ raw: String) -> KeyChord? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.split(separator: "+", omittingEmptySubsequences: false).map { String($0).trimmingCharacters(in: .whitespaces) }
+        let parts = trimmed.split(separator: "+", omittingEmptySubsequences: false).map {
+            String($0).trimmingCharacters(in: .whitespaces)
+        }
         guard !parts.isEmpty else { return nil }
 
         // Single modifier press like "shift" or "cmd"

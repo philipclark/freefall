@@ -2,16 +2,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   HttpModelBackend,
-  ModelBackend,
-  ModelTier,
-  ModelTurnRequest,
-  ModelTurnResponse,
-  RouterContentBlock,
-  RouterToolCall,
-  TierModelSpec
+  type ModelBackend,
+  type ModelTier,
+  type ModelTurnRequest,
+  type ModelTurnResponse,
+  type RouterContentBlock,
+  type RouterMessage,
+  type RouterToolCall,
+  type TierModelSpec
 } from "./modelRouter.js";
 
 export type ModelBackendMode = "auto" | "api" | "cli";
@@ -22,6 +23,10 @@ export interface SubscriptionCliModelBackendOptions {
   codexBin?: string;
   /** When false (default), strips API keys/tokens from child CLI env so subscription login is used. */
   preserveApiKeysInEnv?: boolean;
+  /** Keep a persistent bidirectional `claude -p --input-format stream-json --output-format stream-json` process alive across turns for ~99% prompt caching and zero respawn overhead. */
+  persistentSession?: boolean;
+  /** Context token threshold at which the persistent Claude session restarts cleanly from a fresh summary/state (default 120,000). */
+  maxPersistentContextTokens?: number;
 }
 
 const MAX_CLI_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -86,16 +91,49 @@ function sanitizeModelArg(model: string): string {
   return trimmed;
 }
 
-function collectRequestImages(request: ModelTurnRequest): Array<{ data: string; mimeType: string }> {
-  const images: Array<{ data: string; mimeType: string }> = [];
-  for (const m of request.messages) {
+function collectImagesFromMessages(
+  messages: RouterMessage[]
+): Array<{ data: string; mimeType: string; width?: number; height?: number }> {
+  const images: Array<{ data: string; mimeType: string; width?: number; height?: number }> = [];
+  for (const m of messages) {
     for (const b of m.content) {
       if (b.type === "image" && b.data) {
-        images.push({ data: b.data, mimeType: b.mimeType || "image/jpeg" });
+        images.push({
+          data: b.data,
+          mimeType: b.mimeType || "image/jpeg",
+          width: b.width,
+          height: b.height
+        });
       }
     }
   }
   return images;
+}
+
+function collectRequestImages(
+  request: ModelTurnRequest
+): Array<{ data: string; mimeType: string; width?: number; height?: number }> {
+  return collectImagesFromMessages(request.messages);
+}
+
+function serializeMessagesForCli(messages: RouterMessage[], attachedImageCount: number): string {
+  const transcript = messages.map((m) => ({
+    role: m.role,
+    ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+    ...(m.toolName ? { toolName: m.toolName } : {}),
+    ...(m.toolCalls ? { toolCalls: m.toolCalls } : {}),
+    content: m.content.map((b: RouterContentBlock) =>
+      b.type === "image"
+        ? {
+            type: "image",
+            mimeType: b.mimeType || "image/jpeg",
+            ...(b.width && b.height ? { width: b.width, height: b.height } : {}),
+            attached: attachedImageCount > 0
+          }
+        : { type: "text", text: b.text ?? "" }
+    )
+  }));
+  return JSON.stringify(transcript);
 }
 
 function buildCliPrompt(
@@ -111,27 +149,18 @@ function buildCliPrompt(
     description: t.description,
     inputSchema: t.inputSchema
   }));
-  sections.push(`Available Tools (JSON):\n${JSON.stringify(toolCatalog)}`);
-
-  const transcript = request.messages.map((m) => ({
-    role: m.role,
-    ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
-    ...(m.toolName ? { toolName: m.toolName } : {}),
-    ...(m.toolCalls ? { toolCalls: m.toolCalls } : {}),
-    content: m.content.map((b: RouterContentBlock) =>
-      b.type === "image"
-        ? { type: "image", mimeType: b.mimeType || "image/jpeg", attached: opts.attachedImageCount > 0 }
-        : { type: "text", text: b.text ?? "" }
-    )
-  }));
-  sections.push(`Conversation History (JSON):\n${JSON.stringify(transcript)}`);
+  sections.push(
+    `Freefall Action Catalog (JSON data ONLY — these are NOT native CLI tools; do NOT invoke native tool_use):\n${JSON.stringify(toolCatalog)}`
+  );
+  sections.push(`Conversation History (JSON):\n${serializeMessagesForCli(request.messages, opts.attachedImageCount)}`);
   const shapeHint = opts.codexStrictArgs
     ? '{"text": string | null, "toolCalls": [{"name": string, "argumentsJson": string (JSON object)}]}'
     : '{"text": string | null, "toolCalls": [{"name": string, "arguments": object}]}';
   sections.push(
     [
-      `Respond ONLY with a JSON object matching the required output schema: ${shapeHint}.`,
-      "Emit concrete Freefall tool calls in `toolCalls` (or `finish_task` once verified complete). Do not execute shell commands directly."
+      "IMPORTANT: No native CLI tools are enabled. Do NOT attempt native tool calls (they will fail).",
+      `Respond ONLY with a single raw JSON object (no markdown fences, no text outside JSON) matching: ${shapeHint}.`,
+      "Place concrete Freefall actions from the Action Catalog inside `toolCalls` (or `finish_task` once verified complete). Do not execute shell commands directly."
     ].join(" ")
   );
   return sections.join("\n\n");
@@ -141,7 +170,10 @@ function makeLocalToolCallId(): string {
   return `cli_call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
 }
 
-function parseStructuredTurnPayload(raw: unknown, mode: "claude" | "codex"): { text?: string; toolCalls: RouterToolCall[] } {
+function parseStructuredTurnPayload(
+  raw: unknown,
+  mode: "claude" | "codex"
+): { text?: string; toolCalls: RouterToolCall[] } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("Subscription CLI returned a non-object structured payload.");
   }
@@ -239,6 +271,15 @@ function parseJsonObjectFromText(text: string): unknown {
     const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
     if (fenced) {
       return JSON.parse(fenced[1].trim());
+    }
+    const firstBrace = trimmed.indexOf("{");
+    const lastBrace = trimmed.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      } catch {
+        // Fall through to structured error
+      }
     }
     throw new Error(`Subscription CLI output was not valid JSON: ${trimmed.slice(0, 200)}`);
   }
@@ -490,7 +531,11 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function acquireCodexAuthLock(sourceCodexHome: string, timeoutMs: number, signal?: AbortSignal): Promise<() => void> {
+async function acquireCodexAuthLock(
+  sourceCodexHome: string,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<() => void> {
   const realKey = (() => {
     try {
       return fs.realpathSync(sourceCodexHome);
@@ -537,7 +582,11 @@ async function acquireCodexAuthLock(sourceCodexHome: string, timeoutMs: number, 
         } else if (Date.now() - st.mtimeMs > effectiveStaleMs) {
           shouldReclaim = true;
         }
-        if (!shouldReclaim && Date.now() - st.mtimeMs > effectiveStaleMs && (!Number.isSafeInteger(holderPid) || !isProcessAlive(holderPid))) {
+        if (
+          !shouldReclaim &&
+          Date.now() - st.mtimeMs > effectiveStaleMs &&
+          (!Number.isSafeInteger(holderPid) || !isProcessAlive(holderPid))
+        ) {
           shouldReclaim = true;
         }
       } catch {
@@ -578,7 +627,10 @@ async function acquireCodexAuthLock(sourceCodexHome: string, timeoutMs: number, 
 
 function writeFileAtomicallyPrivate(targetPath: string, data: Buffer): void {
   const dir = path.dirname(targetPath);
-  const tmpTarget = path.join(dir, `.${path.basename(targetPath)}.freefall.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+  const tmpTarget = path.join(
+    dir,
+    `.${path.basename(targetPath)}.freefall.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  );
   fs.writeFileSync(tmpTarget, data, { mode: 0o600 });
   try {
     fs.chmodSync(tmpTarget, 0o600);
@@ -588,10 +640,314 @@ function writeFileAtomicallyPrivate(targetPath: string, data: Buffer): void {
   fs.renameSync(tmpTarget, targetPath);
 }
 
+function extractClaudeEnvelopeMetrics(envelope: Record<string, unknown>): {
+  innerTurns?: number;
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
+  };
+} {
+  const innerTurns = typeof envelope.num_turns === "number" ? envelope.num_turns : undefined;
+  const usageObj = envelope.usage as
+    | {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+      }
+    | undefined;
+  const cacheRead =
+    typeof usageObj?.cache_read_input_tokens === "number" ? usageObj.cache_read_input_tokens : undefined;
+  const cacheCreate =
+    typeof usageObj?.cache_creation_input_tokens === "number" ? usageObj.cache_creation_input_tokens : undefined;
+  const usage =
+    usageObj && typeof usageObj.input_tokens === "number" && typeof usageObj.output_tokens === "number"
+      ? {
+          inputTokens: usageObj.input_tokens + (cacheRead ?? 0) + (cacheCreate ?? 0),
+          outputTokens: usageObj.output_tokens,
+          ...(cacheRead !== undefined ? { cacheReadInputTokens: cacheRead } : {}),
+          ...(cacheCreate !== undefined ? { cacheCreationInputTokens: cacheCreate } : {})
+        }
+      : undefined;
+  return { innerTurns, usage };
+}
+
+function buildStreamJsonContentBlocks(
+  textPrompt: string,
+  images: Array<{ data: string; mimeType: string; width?: number; height?: number }>
+): unknown[] {
+  const contentBlocks: unknown[] = [{ type: "text", text: textPrompt }];
+  for (let idx = 0; idx < images.length; idx++) {
+    const img = images[idx];
+    if (img.width && img.height) {
+      contentBlocks.push({
+        type: "text",
+        text: `Attached Screenshot #${idx + 1}: exact picture dimensions ${img.width}x${img.height} (top-left origin 0,0; pass maxWidth=${img.width} if clicking from this image).`
+      });
+    }
+    contentBlocks.push({
+      type: "image",
+      source: { type: "base64", media_type: img.mimeType, data: img.data }
+    });
+  }
+  return contentBlocks;
+}
+
+const PRUNED_IMAGE_PLACEHOLDER = "[earlier screenshot pruned to conserve context tokens]";
+
+function messageFingerprint(msg: RouterMessage | undefined): string {
+  if (!msg) return "";
+  const hash = crypto.createHash("sha1");
+  hash.update(msg.role);
+  if (msg.toolCallId) hash.update(`:${msg.toolCallId}`);
+  if (msg.toolName) hash.update(`:${msg.toolName}`);
+  for (const b of msg.content) {
+    // Treat an image block and its pruned placeholder identically so `pruneContextImages` never
+    // invalidates the persistent Claude CLI session anchor and triggers a cold restart!
+    if (b.type === "image" || (b.type === "text" && b.text === PRUNED_IMAGE_PLACEHOLDER)) {
+      hash.update("|img_slot");
+      continue;
+    }
+    hash.update(`|${b.type}:`);
+    if (b.type === "text" && b.text) {
+      hash.update(b.text.slice(0, 256));
+      hash.update(`#${b.text.length}`);
+    }
+  }
+  return hash.digest("hex");
+}
+
+interface PendingPersistentTurn {
+  resolve: (envelope: Record<string, unknown>) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+  onAbort?: () => void;
+  signal?: AbortSignal;
+}
+
+class PersistentClaudeSession {
+  readonly model: string;
+  readonly effort: string | undefined;
+  readonly systemPrompt: string;
+  readonly toolsHash: string;
+  private readonly child: ChildProcessWithoutNullStreams;
+  private readonly tmpDir: string;
+  private readonly timeoutMs: number;
+  private lineBuffer = "";
+  private stderrTail = "";
+  private pending: PendingPersistentTurn | null = null;
+  private disposed = false;
+  private exited = false;
+  sentMessageCount = 0;
+  lastSentFingerprint = "";
+  lastContextTokens = 0;
+
+  constructor(opts: {
+    bin: string;
+    model: string;
+    effort?: string;
+    systemPrompt: string;
+    toolsHash: string;
+    env: NodeJS.ProcessEnv;
+    timeoutMs: number;
+  }) {
+    this.model = opts.model;
+    this.effort = opts.effort;
+    this.systemPrompt = opts.systemPrompt;
+    this.toolsHash = opts.toolsHash;
+    this.timeoutMs = opts.timeoutMs;
+    this.tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "freefall-claude-sess-"));
+    fs.chmodSync(this.tmpDir, 0o700);
+
+    const persistentSysPrompt = [
+      opts.systemPrompt,
+      "CRITICAL OUTPUT CONTRACT: You have NO native CLI tools enabled. NEVER emit native tool_use calls.",
+      'Every reply MUST be a single raw JSON object (no markdown fences, no commentary outside JSON) with exact shape: {"text": string | null, "toolCalls": [{"name": string, "arguments": object}]}.',
+      'Keep "text" null on routine action turns to maximize speed; use one short sentence in "text" only when recording key discovered state, changing plan, or reporting an error/side effect.',
+      "Select actions strictly from the Freefall Action Catalog provided in the first user message."
+    ].join("\n\n");
+
+    const args = [
+      "-p",
+      "--model",
+      opts.model,
+      ...(opts.effort ? ["--effort", opts.effort] : []),
+      "--safe-mode",
+      "--strict-mcp-config",
+      "--no-session-persistence",
+      "--tools",
+      "",
+      "--permission-prompts",
+      "none",
+      "--system-prompt",
+      persistentSysPrompt,
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose"
+    ];
+
+    this.child = spawn(opts.bin, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      cwd: this.tmpDir,
+      env: opts.env,
+      detached: process.platform !== "win32"
+    });
+
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => {
+      this.lineBuffer += chunk;
+      let nlIdx = this.lineBuffer.indexOf("\n");
+      while (nlIdx !== -1) {
+        const line = this.lineBuffer.slice(0, nlIdx).trim();
+        this.lineBuffer = this.lineBuffer.slice(nlIdx + 1);
+        if (line) {
+          this.handleStdoutLine(line);
+        }
+        nlIdx = this.lineBuffer.indexOf("\n");
+      }
+    });
+
+    this.child.stderr.setEncoding("utf8");
+    this.child.stderr.on("data", (chunk: string) => {
+      if (this.stderrTail.length < 4000) {
+        this.stderrTail = (this.stderrTail + chunk).slice(-4000);
+      }
+    });
+
+    this.child.stdin.on("error", () => {
+      // Exit handler rejects any in-flight turn
+    });
+
+    this.child.on("error", (err) => {
+      this.exited = true;
+      this.rejectPending(new Error(`Persistent Claude CLI failed: ${err.message}`));
+    });
+
+    this.child.on("close", (code) => {
+      this.exited = true;
+      const detail = this.stderrTail.trim().slice(0, 300);
+      this.rejectPending(
+        new Error(`Persistent Claude CLI exited unexpectedly (code ${code ?? "null"})${detail ? `: ${detail}` : ""}`)
+      );
+      this.cleanupTmpDir();
+    });
+  }
+
+  get isAlive(): boolean {
+    return !this.disposed && !this.exited && !this.child.killed;
+  }
+
+  private handleStdoutLine(line: string): void {
+    try {
+      const ev = JSON.parse(line) as Record<string, unknown>;
+      if (ev && typeof ev === "object" && ev.type === "result" && this.pending) {
+        const p = this.pending;
+        this.pending = null;
+        clearTimeout(p.timer);
+        if (p.onAbort && p.signal) {
+          p.signal.removeEventListener("abort", p.onAbort);
+        }
+        p.resolve(ev);
+      }
+    } catch {
+      // Ignore non-JSON stdout noise
+    }
+  }
+
+  private rejectPending(err: Error): void {
+    if (!this.pending) return;
+    const p = this.pending;
+    this.pending = null;
+    clearTimeout(p.timer);
+    if (p.onAbort && p.signal) {
+      p.signal.removeEventListener("abort", p.onAbort);
+    }
+    p.reject(err);
+  }
+
+  sendUserTurn(contentBlocks: unknown[], signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (!this.isAlive) {
+      return Promise.reject(new Error("Persistent Claude CLI session is not alive."));
+    }
+    if (this.pending) {
+      return Promise.reject(new Error("Persistent Claude CLI session already has an in-flight turn."));
+    }
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Operation was cancelled"));
+    }
+
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const onAbort = () => {
+        this.dispose();
+        reject(new Error("Operation was cancelled"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => {
+        this.dispose();
+        this.rejectPending(new Error(`Persistent Claude CLI turn timed out after ${this.timeoutMs} ms.`));
+      }, this.timeoutMs);
+      timer.unref();
+
+      this.pending = { resolve, reject, timer, onAbort, signal };
+      const line = `${JSON.stringify({ type: "user", message: { role: "user", content: contentBlocks } })}\n`;
+      this.child.stdin.write(line, "utf8");
+    });
+  }
+
+  private signalGroup(sig: NodeJS.Signals): void {
+    if (process.platform !== "win32" && typeof this.child.pid === "number" && this.child.pid > 0) {
+      try {
+        process.kill(-this.child.pid, sig);
+      } catch {
+        // Already exited
+      }
+    }
+    try {
+      this.child.kill(sig);
+    } catch {
+      // Already exited
+    }
+  }
+
+  private cleanupTmpDir(): void {
+    try {
+      fs.rmSync(this.tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.rejectPending(new Error("Persistent Claude CLI session closed."));
+    try {
+      this.child.stdin.end();
+    } catch {
+      // ignore
+    }
+    this.signalGroup("SIGTERM");
+    const killTimer = setTimeout(() => {
+      if (!this.exited) {
+        this.signalGroup("SIGKILL");
+      }
+      this.cleanupTmpDir();
+    }, 450);
+    killTimer.unref();
+  }
+}
+
 /**
  * Subscription-backed CLI model backend for Freefall's `TieredAgentRunner`:
  * - Uses local `claude` CLI in `--safe-mode --strict-mcp-config --tools ""` inside an empty isolated dir,
  *   forwarding screenshots natively via `--input-format stream-json --output-format stream-json --verbose` (R22 #2, #4).
+ * - Keeps a persistent bidirectional `stream-json` Claude CLI process alive across turns by default so
+ *   repeated steps skip CLI startup and achieve ~99% server-side prompt cache hits while `TieredAgentRunner`
+ *   retains 100% control over safety gates, repeat-click breakers, InputGuard, and HUD events.
  * - Uses local `codex exec` CLI with `--ignore-user-config --ignore-rules -C <tmpDir>` and disabled shell/web/multi-agent
  *   tools plus OpenAI strict-mode `--output-schema` and `--image=<file>` (R22 #1, #3, #7).
  * - Strips API keys/tokens from child env so subscription auth is strictly used (R22 #13).
@@ -602,6 +958,9 @@ export class SubscriptionCliModelBackend implements ModelBackend {
   private readonly claudeBin: string;
   private readonly codexBin: string;
   private readonly preserveApiKeysInEnv: boolean;
+  private readonly persistentSessionEnabled: boolean;
+  private readonly maxPersistentContextTokens: number;
+  private activeClaudeSession: PersistentClaudeSession | null = null;
 
   constructor(opts: SubscriptionCliModelBackendOptions = {}) {
     this.timeoutMs =
@@ -609,6 +968,24 @@ export class SubscriptionCliModelBackend implements ModelBackend {
     this.claudeBin = opts.claudeBin || process.env.FREEFALL_CLAUDE_BIN || "claude";
     this.codexBin = opts.codexBin || process.env.FREEFALL_CODEX_BIN || "codex";
     this.preserveApiKeysInEnv = opts.preserveApiKeysInEnv === true;
+    this.persistentSessionEnabled =
+      opts.persistentSession ??
+      (!opts.claudeBin && !process.env.FREEFALL_CLAUDE_BIN && process.env.FREEFALL_DISABLE_PERSISTENT_CLI !== "1");
+    this.maxPersistentContextTokens =
+      Number.isFinite(opts.maxPersistentContextTokens) && (opts.maxPersistentContextTokens as number) >= 16_000
+        ? Math.floor(opts.maxPersistentContextTokens as number)
+        : 120_000;
+  }
+
+  resetSession(_reason?: string): void {
+    if (this.activeClaudeSession) {
+      this.activeClaudeSession.dispose();
+      this.activeClaudeSession = null;
+    }
+  }
+
+  dispose(): void {
+    this.resetSession("dispose");
   }
 
   private buildChildEnv(extraOverrides?: Record<string, string>): NodeJS.ProcessEnv {
@@ -649,9 +1026,153 @@ export class SubscriptionCliModelBackend implements ModelBackend {
       );
     }
     if (spec.provider === "anthropic") {
+      if (this.persistentSessionEnabled) {
+        return this.callClaudeCliPersistent(spec, request, signal);
+      }
       return this.callClaudeCli(spec, request, signal);
     }
     return this.callCodexCli(spec, request, signal);
+  }
+
+  private async callClaudeCliPersistent(
+    spec: TierModelSpec,
+    request: ModelTurnRequest,
+    signal?: AbortSignal
+  ): Promise<ModelTurnResponse> {
+    const model = sanitizeModelArg(spec.model);
+    const effort = spec.effort;
+    const toolsJson = JSON.stringify(
+      request.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))
+    );
+    const toolsHash = crypto.createHash("sha1").update(toolsJson).digest("hex");
+
+    const getRestartReason = (sess: PersistentClaudeSession | null): string | null => {
+      if (!sess) return "initial";
+      if (!sess.isAlive) return "process_dead";
+      if (sess.model !== model) return "model_changed";
+      if (sess.effort !== effort) return "effort_changed";
+      if (sess.systemPrompt !== request.systemPrompt) return "system_prompt_changed";
+      if (sess.toolsHash !== toolsHash) return "tools_changed";
+      if (sess.lastContextTokens >= this.maxPersistentContextTokens) return "context_limit";
+      if (sess.sentMessageCount <= 0 || request.messages.length < sess.sentMessageCount) return "history_compacted";
+      const anchorFp = messageFingerprint(request.messages[sess.sentMessageCount - 1]);
+      if (anchorFp !== sess.lastSentFingerprint) return "anchor_mismatch";
+      return null;
+    };
+
+    const runPersistentAttempt = async (allowRestartOnCrash: boolean): Promise<ModelTurnResponse> => {
+      let sess = this.activeClaudeSession;
+      let isFreshSession = false;
+      const restartReason = getRestartReason(sess);
+      if (restartReason !== null || !sess) {
+        this.resetSession(restartReason ?? "fresh");
+        sess = new PersistentClaudeSession({
+          bin: this.claudeBin,
+          model,
+          effort,
+          systemPrompt: request.systemPrompt,
+          toolsHash,
+          env: this.buildChildEnv(),
+          timeoutMs: this.timeoutMs
+        });
+        this.activeClaudeSession = sess;
+        isFreshSession = true;
+      }
+
+      let promptText: string;
+      let turnImages: Array<{ data: string; mimeType: string; width?: number; height?: number }>;
+      if (isFreshSession) {
+        turnImages = collectRequestImages(request);
+        promptText = [
+          `Freefall Action Catalog (JSON data ONLY — NOT native CLI tools; do NOT invoke native tool_use):\n${toolsJson}`,
+          `Conversation History (JSON):\n${serializeMessagesForCli(request.messages, turnImages.length)}`,
+          'Respond ONLY with a single raw JSON object matching {"text": string | null, "toolCalls": [{"name": string, "arguments": object}]}.'
+        ].join("\n\n");
+      } else {
+        const deltaAll = request.messages.slice(sess.sentMessageCount);
+        const deltaForSession = deltaAll.filter((m) => m.role !== "assistant");
+        const effectiveDelta = deltaForSession.length > 0 ? deltaForSession : deltaAll;
+        turnImages = collectImagesFromMessages(effectiveDelta);
+        promptText = [
+          `New Tool Results / Updates (JSON):\n${serializeMessagesForCli(effectiveDelta, turnImages.length)}`,
+          'Respond ONLY with a single raw JSON object matching {"text": string | null, "toolCalls": [{"name": string, "arguments": object}]}.'
+        ].join("\n\n");
+      }
+
+      const contentBlocks = buildStreamJsonContentBlocks(promptText, turnImages);
+      let envelope: Record<string, unknown>;
+      try {
+        envelope = await sess.sendUserTurn(contentBlocks, signal);
+      } catch (err) {
+        this.resetSession("turn_error");
+        if (allowRestartOnCrash && !signal?.aborted) {
+          return runPersistentAttempt(false);
+        }
+        throw err;
+      }
+
+      const subtype = typeof envelope.subtype === "string" ? envelope.subtype : "";
+      if (envelope.is_error === true || subtype.startsWith("error")) {
+        this.resetSession("cli_error");
+        const errMsg =
+          typeof envelope.result === "string" && envelope.result.trim()
+            ? envelope.result
+            : `Claude CLI error (${subtype || "unknown"}).`;
+        throw new Error(`Claude CLI error: ${errMsg.slice(0, 300)}`);
+      }
+
+      let totalInnerTurns = typeof envelope.num_turns === "number" ? envelope.num_turns : 1;
+      let metrics = extractClaudeEnvelopeMetrics(envelope);
+      let parsed: { text?: string; toolCalls: RouterToolCall[] };
+      try {
+        const payloadRaw =
+          envelope.structured_output !== undefined
+            ? envelope.structured_output
+            : typeof envelope.result === "string"
+              ? parseJsonObjectFromText(envelope.result)
+              : envelope;
+        parsed = parseStructuredTurnPayload(payloadRaw, "claude");
+      } catch {
+        // One ultra-fast in-session JSON repair turn (cached prefix -> ~0.8s)
+        const repairEnvelope = await sess.sendUserTurn(
+          [
+            {
+              type: "text",
+              text: 'Your previous reply was not valid JSON. Reply now with ONLY a single raw JSON object (no markdown fences, no extra prose) matching {"text": string | null, "toolCalls": [{"name": string, "arguments": object}]}.'
+            }
+          ],
+          signal
+        );
+        const repairMetrics = extractClaudeEnvelopeMetrics(repairEnvelope);
+        totalInnerTurns += repairMetrics.innerTurns ?? 1;
+        if (repairMetrics.usage) metrics = repairMetrics;
+        const repairRaw =
+          repairEnvelope.structured_output !== undefined
+            ? repairEnvelope.structured_output
+            : typeof repairEnvelope.result === "string"
+              ? parseJsonObjectFromText(repairEnvelope.result)
+              : repairEnvelope;
+        parsed = parseStructuredTurnPayload(repairRaw, "claude");
+      }
+
+      sess.sentMessageCount = request.messages.length;
+      sess.lastSentFingerprint = messageFingerprint(request.messages[request.messages.length - 1]);
+      if (metrics.usage) {
+        sess.lastContextTokens = metrics.usage.inputTokens;
+      }
+
+      return {
+        text: parsed.text,
+        toolCalls: parsed.toolCalls,
+        stopReason: parsed.toolCalls.length > 0 ? "tool_use" : "end_turn",
+        rawStopReason: subtype || "cli_persistent_success",
+        innerTurns: totalInnerTurns,
+        ...(restartReason ? { sessionRestartReason: restartReason } : {}),
+        usage: metrics.usage
+      };
+    };
+
+    return runPersistentAttempt(true);
   }
 
   private async callClaudeCli(
@@ -674,6 +1195,7 @@ export class SubscriptionCliModelBackend implements ModelBackend {
         "-p",
         "--model",
         model,
+        ...(spec.effort ? ["--effort", spec.effort] : []),
         "--safe-mode",
         "--strict-mcp-config",
         "--no-session-persistence",
@@ -689,13 +1211,7 @@ export class SubscriptionCliModelBackend implements ModelBackend {
       let stdinData: string;
       if (useStreamJson) {
         args.push("--input-format", "stream-json", "--output-format", "stream-json", "--verbose");
-        const contentBlocks: unknown[] = [
-          { type: "text", text: prompt },
-          ...images.map((img) => ({
-            type: "image",
-            source: { type: "base64", media_type: img.mimeType, data: img.data }
-          }))
-        ];
+        const contentBlocks = buildStreamJsonContentBlocks(prompt, images);
         stdinData = `${JSON.stringify({ type: "user", message: { role: "user", content: contentBlocks } })}\n`;
       } else {
         args.push("--output-format", "json");
@@ -720,7 +1236,10 @@ export class SubscriptionCliModelBackend implements ModelBackend {
       const envelope = parseClaudeResultEnvelope(res.stdout, useStreamJson);
       const subtype = typeof envelope.subtype === "string" ? envelope.subtype : "";
       if (envelope.is_error === true || subtype.startsWith("error")) {
-        const errMsg = typeof envelope.result === "string" && envelope.result.trim() ? envelope.result : `Claude CLI error (${subtype || "unknown"}).`;
+        const errMsg =
+          typeof envelope.result === "string" && envelope.result.trim()
+            ? envelope.result
+            : `Claude CLI error (${subtype || "unknown"}).`;
         throw new Error(`Claude CLI error: ${errMsg.slice(0, 300)}`);
       }
 
@@ -732,25 +1251,14 @@ export class SubscriptionCliModelBackend implements ModelBackend {
             : envelope;
 
       const { text, toolCalls } = parseStructuredTurnPayload(payloadRaw, "claude");
-      const usageObj = envelope.usage as
-        | { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
-        | undefined;
-      const usage =
-        usageObj && typeof usageObj.input_tokens === "number" && typeof usageObj.output_tokens === "number"
-          ? {
-              inputTokens:
-                usageObj.input_tokens +
-                (typeof usageObj.cache_read_input_tokens === "number" ? usageObj.cache_read_input_tokens : 0) +
-                (typeof usageObj.cache_creation_input_tokens === "number" ? usageObj.cache_creation_input_tokens : 0),
-              outputTokens: usageObj.output_tokens
-            }
-          : undefined;
+      const { innerTurns, usage } = extractClaudeEnvelopeMetrics(envelope);
 
       return {
         text,
         toolCalls,
         stopReason: toolCalls.length > 0 ? "tool_use" : "end_turn",
         rawStopReason: subtype || "cli_success",
+        ...(innerTurns !== undefined ? { innerTurns } : {}),
         usage
       };
     } finally {
@@ -767,10 +1275,9 @@ export class SubscriptionCliModelBackend implements ModelBackend {
     // subscription catalog default instead of rejecting uncatalogued API defaults like `gpt-4o-mini`/`gpt-5` (R23 #14).
     const explicitModel = spec.modelExplicit === false ? undefined : sanitizeModelArg(spec.model);
     const images = collectRequestImages(request);
-    const sourceCodexHome =
-      process.env.CODEX_HOME && process.env.CODEX_HOME.trim()
-        ? process.env.CODEX_HOME.trim()
-        : path.join(os.homedir(), ".codex");
+    const sourceCodexHome = process.env.CODEX_HOME?.trim()
+      ? process.env.CODEX_HOME.trim()
+      : path.join(os.homedir(), ".codex");
     const hasFileAuth = ["auth.json", "credentials.json"].some((f) => {
       try {
         const p = path.join(sourceCodexHome, f);
@@ -926,10 +1433,20 @@ export class SubscriptionCliModelBackend implements ModelBackend {
             usage?: { input_tokens?: number; output_tokens?: number };
             item?: { type?: string; text?: string };
           };
-          if (ev.type === "turn.completed" && ev.usage && typeof ev.usage.input_tokens === "number" && typeof ev.usage.output_tokens === "number") {
+          if (
+            ev.type === "turn.completed" &&
+            ev.usage &&
+            typeof ev.usage.input_tokens === "number" &&
+            typeof ev.usage.output_tokens === "number"
+          ) {
             usage = { inputTokens: ev.usage.input_tokens, outputTokens: ev.usage.output_tokens };
           }
-          if (!rawPayloadText && ev.type === "item.completed" && ev.item?.type === "agent_message" && typeof ev.item.text === "string") {
+          if (
+            !rawPayloadText &&
+            ev.type === "item.completed" &&
+            ev.item?.type === "agent_message" &&
+            typeof ev.item.text === "string"
+          ) {
             rawPayloadText = ev.item.text;
           }
         } catch {
@@ -1044,10 +1561,7 @@ export function resolveEffectiveBackendLabel(
   return "hybrid";
 }
 
-export function createModelBackend(
-  mode: ModelBackendMode,
-  cliOpts?: SubscriptionCliModelBackendOptions
-): ModelBackend {
+export function createModelBackend(mode: ModelBackendMode, cliOpts?: SubscriptionCliModelBackendOptions): ModelBackend {
   if (mode === "cli") return new SubscriptionCliModelBackend(cliOpts);
   const http = new HttpModelBackend();
   if (mode === "api") {
@@ -1068,6 +1582,12 @@ export function createModelBackend(
       return spec.apiKey || spec.baseUrl
         ? http.complete(tier, spec, request, signal)
         : cli.complete(tier, spec, request, signal);
+    },
+    resetSession(reason?: string) {
+      cli.resetSession(reason);
+    },
+    dispose() {
+      cli.dispose();
     }
   };
 }
