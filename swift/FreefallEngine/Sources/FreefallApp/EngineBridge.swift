@@ -360,6 +360,7 @@ final class FreefallViewModel: ObservableObject {
     @Published var screenRecordingGranted = true
     @Published var microphoneGranted = true
     @Published var inputMonitoringGranted = false
+    @Published var inputGuardActive = false
     @Published var isInterrupted = false
     @Published var interruptReason = ""
     @Published var pendingConfirmation: PendingConfirmInfo? = nil
@@ -492,6 +493,7 @@ final class FreefallViewModel: ObservableObject {
         do {
             let safety = try await EngineSocketRPC.call(method: "safety.status", timeoutSec: 1.0)
             let newRunning = true
+            let newGuardActive = (safety["inputGuardActive"] as? Bool) ?? false
             let newInterrupted = (safety["interrupted"] as? Bool) ?? false
             let newReason = (safety["interruptionReason"] as? String) ?? ""
             let newConfirm: PendingConfirmInfo?
@@ -520,6 +522,7 @@ final class FreefallViewModel: ObservableObject {
             }
 
             if daemonRunning != newRunning { daemonRunning = newRunning; changed = true }
+            if inputGuardActive != newGuardActive { inputGuardActive = newGuardActive; changed = true }
             if isInterrupted != newInterrupted { isInterrupted = newInterrupted; changed = true }
             if interruptReason != newReason { interruptReason = newReason; changed = true }
             if pendingConfirmation != newConfirm { pendingConfirmation = newConfirm; changed = true }
@@ -529,6 +532,7 @@ final class FreefallViewModel: ObservableObject {
             if inputMonitoringGranted != newInputMon { inputMonitoringGranted = newInputMon; changed = true }
         } catch {
             if daemonRunning { daemonRunning = false; changed = true }
+            if inputGuardActive { inputGuardActive = false; changed = true }
             if isInterrupted { isInterrupted = false; changed = true }
             if !interruptReason.isEmpty { interruptReason = ""; changed = true }
             if pendingConfirmation != nil { pendingConfirmation = nil; changed = true }
@@ -642,6 +646,7 @@ final class FreefallViewModel: ObservableObject {
     }
 
     func openInputMonitoringSettings() {
+        _ = CGRequestListenEventAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)
         }

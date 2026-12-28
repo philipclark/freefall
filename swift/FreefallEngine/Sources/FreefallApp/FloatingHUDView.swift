@@ -1004,13 +1004,15 @@ struct FloatingHUDView: View {
                         vm.openInputMonitoringSettings()
                     }
                 } label: {
-                    statusDotPill("Input", ok: vm.inputMonitoringGranted)
+                    statusDotPill("Input", ok: vm.inputGuardActive || vm.inputMonitoringGranted)
                 }
                 .buttonStyle(.plain)
                 .help(
                     vm.inputMonitoringGranted
                         ? "Input Monitoring granted (Double-Escape & human-conflict InputGuard active)"
-                        : "Click to open Input Monitoring in System Settings (enables Double-Escape & human-conflict safety interrupt)"
+                        : vm.inputGuardActive
+                            ? "InputGuard active via Accessibility (if Input Monitoring stays off in System Settings, remove (−) and re-add Freefall, then relaunch)"
+                            : "Click to request Input Monitoring (if already ON after a rebuild, remove (−) and re-add Freefall, then relaunch)"
                 )
                 Spacer()
                 Button(vm.daemonRunning ? "Stop Engine" : "Start Engine") {

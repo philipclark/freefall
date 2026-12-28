@@ -36,7 +36,13 @@ public enum PermissionsChecker {
         let axOptions = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
         let axOK = AXIsProcessTrustedWithOptions(axOptions)
 
-        let listenOK = CGPreflightListenEventAccess()
+        let listenOK: Bool
+        if prompt && !CGPreflightListenEventAccess() {
+            try prePromptAuthorize?()
+            listenOK = CGRequestListenEventAccess()
+        } else {
+            listenOK = CGPreflightListenEventAccess()
+        }
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         let micOK = (micStatus == .authorized)
         if prompt && micStatus == .notDetermined {
